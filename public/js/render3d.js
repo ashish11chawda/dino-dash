@@ -4,8 +4,8 @@
 // follows your dino, so the perspective shifts as it runs, jumps and ducks.
 //
 // Obstacles are shared by the whole pack: a cactus is one saguaro asleep across every
-// lane (with an arm in each lane to jump over), and a bird is one giant dragon flying
-// across the whole track at that height.
+// lane (with an arm in each lane to jump over), and a bird is one giant dragon spanning
+// the whole track at that height, flying at the pack.
 import * as T from '/vendor/three-bundle.js';
 
 const C = window.DinoCore;
@@ -284,6 +284,7 @@ function animateDragon(d, now, id) {
     seg.position.y = d.cy + Math.sin(ph * 4 - t * 7) * (1 + t * 6);
   }
   d.head.position.y = d.cy + 6 + Math.sin(ph * 4) * 1.2;
+  d.head.rotation.y = -0.55 + Math.sin(ph * 1.3) * 0.08; // eyes on the dinos it's flying at
   const flap = Math.sin(ph * 5.2);
   for (const w of d.wings) w.rotation.z = w.userData.side * (0.35 + flap * 0.6);
 }
@@ -725,6 +726,12 @@ class Renderer {
     this.gl.setPixelRatio(r);
     this.gl.setSize(cssW, cssH, false);
     this.camera.aspect = cssW / cssH;
+    // Lift the picture above touch buttons floating over the bottom (the top of the sky is
+    // what gets cut). project() goes through the same matrix, so the HUD tags follow.
+    // The camera already keeps the pack in the lower-middle, so half the bar's height is enough.
+    const inset = Math.min(this.inset || 0, cssH * 0.4) * 0.5;
+    if (inset > 0) this.camera.setViewOffset(cssW, cssH, 0, inset, cssW, cssH);
+    else this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
     // The HUD is drawn at full device resolution, in "HUD units" of ui CSS px each.
     this.ui = cssH > 520 ? 1.5 : cssH > 360 ? 1.2 : 1;
@@ -771,31 +778,33 @@ class Renderer {
     this.last = now;
     if (view.world !== this.world || view.players.some((p) => !this.actors.has(p.id))) this.reset(view);
     const world = view.world;
-    const night = world.night;
-    const W = world.dist;
+    // The camera sits at your own distance, which runs ahead of world.dist once you've boosted.
+    const W = view.dist ?? world.dist;
+    const night = view.night ?? world.night;
     const back = -(this.lanes - 1) * this.gap;
 
     this.paintSky(night);
 
-    const ctx = { dt, speed: world.speed, countdown: view.countdown };
     const me = view.players.find((p) => p.me) || view.players[0];
     for (const p of view.players) {
       const a = this.actors.get(p.id);
       if (!a) continue;
-      const x = p.alive ? C.DINO_X : C.DINO_X - (W - (p.deathDist ?? W));
-      a.root.visible = !p.gone && x > -400;
+      const boosting = p.alive && C.isBoosting(p, world.tick);
+      const x = p.alive ? C.DINO_X + (world.dist + (p.ahead || 0) - W) : C.DINO_X - (W - (p.deathDist ?? W));
+      a.root.visible = !p.gone && x > -400 && x < 2200;
       a.root.position.x = x;
       a.root.position.y = p.alive ? p.y : 0;
-      a.update(p, ctx);
+      a.boosting = boosting;
+      a.update(p, { dt, speed: world.speed * (boosting ? C.BOOST_MULT : 1), countdown: view.countdown });
     }
 
     // Obstacles: one shared sleeping cactus per obstacle, spanning every lane.
     const seen = new Set();
     this.zzz = [];
     for (const o of world.course.obstacles) {
-      const sx = o.x - W;
-      if (sx > 1600) break;
-      if (sx + o.w < -500) continue;
+      if (o.x - W > 1600) break; // a dragon ahead is never left of its base x
+      const sx = C.obstacleX(o, world.dist) - W;
+      if (sx > 1600 || sx + o.w < -500) continue;
       seen.add(o.id);
       let m = this.obs.get(o.id);
       if (!m) {
@@ -811,7 +820,7 @@ class Renderer {
     for (const [id, m] of this.obs) if (!seen.has(id)) { this.scene.remove(m); disposeTree(m); this.obs.delete(id); }
 
     this.layoutScenery(W, back);
-    this.moveCamera(me, world, dt, back);
+    this.moveCamera(me, { dist: W, speed: view.speed ?? world.speed }, dt, back);
     this.gl.render(this.scene, this.camera);
     this.drawHud(view, night, me, now);
   }
@@ -1010,6 +1019,42 @@ class Renderer {
     }
     ctx.globalAlpha = 1;
 
+    // Speed lines behind boosting dinos; edge labels for racers out of sight behind or ahead
+    // of you. They stack down from the top (under the standings on the left, under the boost
+    // meter on the right), clear of the touch buttons along the bottom.
+    const edgeN = { left: 0, right: 0 };
+    let shown = view.players.filter((p) => !p.gone).length;
+    if (H < 300 && shown > 4) shown = 4;
+    const edgeTop = { left: view.players.length > 1 ? 16 + 8 + shown * 15 : 16, right: 96 };
+    for (const p of view.players) {
+      const a = this.actors.get(p.id);
+      if (!a || p.gone || !p.alive) continue;
+      const s = this.project(a.root.position.x + a.len * 0.5, a.root.position.y + a.height * 0.5, a.root.position.z);
+      const off = !a.root.visible || s.behind || s.x < 0 || s.x > W;
+      if (off && view.players.length > 1) {
+        const left = a.root.position.x < C.DINO_X;
+        const label = (left ? '◀ ' : '') + p.name.replace(/^🤖 /, '').slice(0, 8) + (left ? '' : ' ▶');
+        ctx.font = '800 10px system-ui, sans-serif';
+        const tw = ctx.measureText(label).width + 14;
+        const y = edgeTop[left ? 'left' : 'right'] + edgeN[left ? 'left' : 'right']++ * 19;
+        const x = left ? 8 : W - 8 - tw;
+        ctx.globalAlpha = 0.9;
+        pill(x, y, tw, 15, p.color);
+        ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + tw / 2, y + 8);
+        ctx.globalAlpha = 1;
+        continue;
+      }
+      if (!a.boosting || off) continue;
+      ctx.fillStyle = '#ffd23f';
+      for (let i = 0; i < 5; i++) {
+        const len = 20 + hash(i * 7 + Math.floor(now / 60)) * 40;
+        ctx.globalAlpha = 0.75 - i * 0.1;
+        ctx.fillRect(s.x - a.len * 0.4 - len - ((now / 8 + i * 13) % 16), s.y - 14 + i * 7, len, 2.5);
+      }
+      ctx.globalAlpha = 1;
+    }
+
     // Score
     const score = me && me.me ? me.score : view.world.score;
     const pad = (n) => String(n).padStart(5, '0');
@@ -1043,11 +1088,28 @@ class Renderer {
       ctx.globalAlpha = 1;
     }
 
+    // Boost charges under the score: a bolt per charge, a draining bar while boosting.
+    const b = view.boost;
+    if (b && view.countdown <= 0) {
+      const y = 58;
+      if (b.left > 0) {
+        pill(W - 12 - 110, y, 110, 10, 'rgba(0,0,0,.35)');
+        pill(W - 12 - 110, y, Math.max(10, 110 * b.left), 10, '#ff9f1c');
+        text('⚡ BOOST', W - 12, y + 14, 12, '#ffd23f', 'right');
+      } else {
+        ctx.globalAlpha = b.charges ? 1 : 0.55;
+        text(b.charges ? '⚡'.repeat(Math.min(b.charges, 5)) + (b.charges > 5 ? ' ×' + b.charges : '') : '⚡ 0', W - 12, y, 13, '#ffd23f', 'right');
+        ctx.globalAlpha = 1;
+        if (b.ready) text(view.hints.boost, W - 12, y + 18, 11, '#7dff8a', 'right');
+        else if (b.charges && !b.night) text('Boost at night', W - 12, y + 18, 10, ink, 'right');
+      }
+    }
+
     // Countdown / banners
     if (view.countdown > 0) {
       const n = Math.ceil(view.countdown / 1000);
       text(n > 3 ? 'Ready' : String(n), W / 2, H * 0.2, 46, '#ffd23f', 'center', 5);
-      text('Jump: Space / ↑ / tap   ·   Duck: ↓ / hold DUCK', W / 2, H * 0.2 + 58, 11, ink, 'center');
+      text(view.hints.controls, W / 2, H * 0.2 + 58, 11, ink, 'center');
     } else if (view.countdown > -700) {
       text('GO!', W / 2, H * 0.2, 46, '#7dff8a', 'center', 5);
     }
