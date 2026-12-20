@@ -42,6 +42,50 @@
     for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
     state.screen = id;
     if (id === 'game') requestAnimationFrame(layoutStage);
+    else Fullscreen.exit();
+  }
+
+  // ---------------- fullscreen ----------------
+  // Races go fullscreen (hiding the browser's bars) when started by a tap or click, and on
+  // phones ask for landscape. If you leave fullscreen yourself, we stop asking until the
+  // next race. iPhone Safari has no fullscreen API; there, installing the app does it.
+  const Fullscreen = {
+    wanted: true,
+    supported() { const d = document.documentElement; return !!(d.requestFullscreen || d.webkitRequestFullscreen); },
+    active() { return !!(document.fullscreenElement || document.webkitFullscreenElement); },
+    enter() {
+      if (!this.wanted || this.active() || !this.supported()) return;
+      const d = document.documentElement;
+      try {
+        const p = (d.requestFullscreen || d.webkitRequestFullscreen).call(d, { navigationUI: 'hide' });
+        if (p && p.then) p.then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => {});
+      } catch {}
+    },
+    exit() {
+      if (!this.active()) return;
+      try { (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch?.(() => {}); } catch {}
+    },
+    toggle() { if (this.active()) { this.wanted = false; this.exit(); } else { this.wanted = true; this.enter(); } },
+  };
+  // Corner-bracket icons: pointing out to enter fullscreen, pointing in to leave it.
+  const FS_ICON = {
+    enter: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+    exit: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>',
+  };
+  function paintFs() {
+    const b = document.querySelector('#btn-fs');
+    if (!b) return;
+    const on = Fullscreen.active();
+    b.innerHTML = on ? FS_ICON.exit : FS_ICON.enter;
+    b.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Fullscreen');
+  }
+  for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(ev, () => {
+      // Left fullscreen during a race (Esc, back gesture): respect it for this race.
+      if (!Fullscreen.active() && state.screen === 'game') Fullscreen.wanted = false;
+      paintFs();
+      if (state.screen === 'game') requestAnimationFrame(layoutStage);
+    });
   }
   let toastTimer;
   function toast(msg) {
@@ -515,6 +559,7 @@
       if (e.code === 'ArrowDown' || e.code === 'KeyS') duck(false);
     });
     $('#stage').addEventListener('pointerdown', (e) => {
+      if (!e.target.closest('button')) Fullscreen.enter(); // e.g. a guest whose race the host started
       if (e.target.closest('button') || !$('#results').hidden) return;
       e.preventDefault(); press();
     });
@@ -584,8 +629,8 @@
       startSession({ mode: 'local', seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value });
       state.lastSolo = bots;
     };
-    $('#btn-solo').onclick = () => solo(+$('#s-bots').value);
-    $('#btn-practice').onclick = () => solo(0);
+    $('#btn-solo').onclick = () => { Fullscreen.wanted = true; Fullscreen.enter(); solo(+$('#s-bots').value); };
+    $('#btn-practice').onclick = () => { Fullscreen.wanted = true; Fullscreen.enter(); solo(0); };
 
     $('#btn-leave').onclick = () => Net.send({ t: 'leave' });
     $('#btn-copy').onclick = async () => {
@@ -604,9 +649,11 @@
     $('#h-public').onchange = (e) => Net.send({ t: 'settings', isPublic: e.target.checked });
     $('#btn-addbot').onclick = () => Net.send({ t: 'addBot' });
     $('#btn-rmbot').onclick = () => Net.send({ t: 'removeBot' });
-    $('#btn-start').onclick = () => { Sound.init(); Net.send({ t: 'start' }); };
+    $('#btn-start').onclick = () => { Sound.init(); Fullscreen.wanted = true; Fullscreen.enter(); Net.send({ t: 'start' }); };
 
     $('#btn-again').onclick = () => {
+      Fullscreen.wanted = true;
+      Fullscreen.enter();
       const s = state.session;
       if (s && s.mode === 'net') { Net.send({ t: 'start' }); return; }
       $('#results').hidden = true;
@@ -625,6 +672,9 @@
       endSession();
       if (net) Net.send({ t: 'leave' }); else show('home');
     };
+    $('#btn-fs').hidden = !Fullscreen.supported();
+    $('#btn-fs').onclick = () => Fullscreen.toggle();
+    paintFs();
     const muteBtn = $('#btn-mute');
     const paintMute = () => { muteBtn.textContent = Sound.muted ? '🔇' : '🔊'; };
     paintMute();

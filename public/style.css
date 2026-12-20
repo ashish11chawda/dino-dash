@@ -175,7 +175,7 @@ input:focus, select:focus { outline: 4px solid var(--accent); outline-offset: 4p
 #canvas { display: block; }
 #hud { position: absolute; top: 0; left: 0; pointer-events: none; }
 .game-top { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; gap: 14px; z-index: 2; }
-.icon-btn { width: 40px; height: 40px; background: rgba(42, 31, 20, .6); color: #fff; font-size: 1rem; cursor: pointer; margin: 4px; --line: #000; }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; background: rgba(42, 31, 20, .6); color: #fff; font-size: 1rem; cursor: pointer; margin: 4px; --line: #000; }
 @media (max-width: 600px) { .game-top { top: auto; bottom: 10px; } }
 #rotate-hint { display: none; text-align: center; padding: 8px; color: #bbb; font: 800 0.8rem/1.6 var(--pixel); }
 #touch-controls { display: none; gap: 18px; padding: 16px max(16px, env(safe-area-inset-left)) max(18px, env(safe-area-inset-bottom)); background: #0d0b14; }
