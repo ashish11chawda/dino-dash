@@ -718,18 +718,31 @@ class Renderer {
     c.lean = damp(c.lean, Math.sin(world.dist / 2600) * 0.16, 1.5, dt);
 
     const depth = -back;
-    const focus = new T.Vector3(C.DINO_X + 230, 48 + c.y * 0.5 - c.duck * 6, -depth * 0.4);
-    const dist = 400 + depth * 0.5 - fast * 30;
+    let dist = 400 + depth * 0.5 - fast * 30;
     const yaw = -0.1 + c.lean - c.y * 0.0012;                           // view slightly from behind the dinos
     const pitch = 0.27 + depth * 0.0004 - c.y * 0.0012 - c.duck * 0.05; // tilt shifts as you jump and duck
+    // The framing is tuned for a 2:1 screen. On taller or narrower screens keep enough
+    // track in view: widen the lens up to a point, then pull the camera back.
+    let fov = c.fov;
     const cam = this.camera;
+    // Portrait screens keep a shorter stretch (as if 1.2:1) so the dinos stay a decent size.
+    const keep = Math.min(2, Math.max(cam.aspect, 1.2));
+    if (cam.aspect < 2) {
+      const need = (Math.tan(T.MathUtils.degToRad(c.fov / 2)) * keep) / cam.aspect;
+      const capped = Math.min(need, Math.tan(T.MathUtils.degToRad(29)));
+      fov = T.MathUtils.radToDeg(2 * Math.atan(capped));
+      dist *= need / capped;
+    }
+    // Aim so your dino sits near the left edge whatever the screen's width.
+    const halfW = dist * Math.tan(T.MathUtils.degToRad(fov / 2)) * cam.aspect;
+    const focus = new T.Vector3(C.DINO_X - 45 + halfW, 48 + c.y * 0.5 - c.duck * 6, -depth * 0.4);
     cam.position.set(
       focus.x + Math.sin(yaw) * Math.cos(pitch) * dist,
       focus.y + Math.sin(pitch) * dist,
       focus.z + Math.cos(yaw) * Math.cos(pitch) * dist,
     );
     if (c.shake > 0) { cam.position.x += (Math.random() - 0.5) * 10 * c.shake; cam.position.y += (Math.random() - 0.5) * 8 * c.shake; }
-    cam.fov = c.fov;
+    cam.fov = fov;
     cam.updateProjectionMatrix();
     cam.lookAt(focus);
 

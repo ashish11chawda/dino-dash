@@ -491,9 +491,8 @@
   function layoutStage() {
     const stage = $('#stage'), canvas = $('#canvas');
     const W = stage.clientWidth, H = stage.clientHeight;
-    // Keep at least ~520 logical units of track visible, even in portrait.
-    const h = Math.min(H, (W * 260) / (W < 600 ? 460 : 520));
-    for (const c of [canvas, $('#hud')]) { c.style.width = W + 'px'; c.style.height = Math.floor(h) + 'px'; }
+    // Fill the whole stage; the 3D camera adapts to its shape.
+    for (const c of [canvas, $('#hud')]) { c.style.width = W + 'px'; c.style.height = H + 'px'; }
     renderer.resize();
   }
 
