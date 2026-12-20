@@ -404,6 +404,28 @@ function aimWorld(bone, endW, targetW) {
   bone.quaternion.premultiply(_q2.clone().invert().multiply(_q1).multiply(_q2));
   bone.updateMatrixWorld(true);
 }
+const KNEE_R = 1.2; // world units: roughly the knee's half-thickness on the fitted models
+// Two-bone IK: put the ankle of up→low at targetW, with the knee bending toward pole
+// (a world direction, from the run cycle's own knee), so knees never fold into the ground.
+const _h = new T.Vector3(), _k = new T.Vector3(), _a = new T.Vector3(), _u = new T.Vector3(), _w = new T.Vector3();
+function twoBoneIK(l, targetW, pole) {
+  l.up.getWorldPosition(_h);
+  l.low.getWorldPosition(_k);
+  l.low.localToWorld(_a.copy(l.ankle));
+  const a = _h.distanceTo(_k), b = _k.distanceTo(_a);
+  _u.copy(targetW).sub(_h);
+  let d = _u.length();
+  if (d < 1e-6 || a < 1e-6 || b < 1e-6) return;
+  _u.divideScalar(d);
+  d = Math.min(Math.max(d, Math.abs(a - b) + 1e-4), a + b - 1e-4);
+  _w.copy(pole).addScaledVector(_u, -pole.dot(_u));
+  if (_w.lengthSq() < 1e-8) return;
+  _w.normalize();
+  const cos = (a * a + d * d - b * b) / (2 * a * d), sin = Math.sqrt(Math.max(0, 1 - cos * cos));
+  const knee = _h.clone().addScaledVector(_u, a * cos).addScaledVector(_w, a * sin);
+  aimWorld(l.up, _k.clone(), knee);
+  aimWorld(l.low, l.low.localToWorld(_a.copy(l.ankle)).clone(), targetW);
+}
 // Per model: drop (fraction of standing height), lean/neck/head/tail (radians). Tuned by eye.
 const DUCK_POSE = {
   trex: { drop: 0.2, lean: 0.32, neck: 0.1, head: 0.42, tail: 0.04 },
@@ -457,7 +479,18 @@ class DuckRig {
     inner.updateMatrixWorld(true);
     const side = new T.Vector3(1, 0, 0).applyQuaternion(inner.getWorldQuaternion(new T.Quaternion())).normalize();
     // Where the run cycle puts each ankle this frame (before the body drops): keep it there.
-    const feet = this.legs.map((l) => l.low.localToWorld(l.ankle.clone()));
+    // And which way each knee points, so the re-bent leg folds the same way.
+    const fwd = new T.Vector3(0, 0, 1).applyQuaternion(inner.getWorldQuaternion(new T.Quaternion())).normalize();
+    const feet = [], poles = [];
+    for (const l of this.legs) {
+      const hip = l.up.getWorldPosition(new T.Vector3()), knee = l.low.getWorldPosition(new T.Vector3());
+      const ankle = l.low.localToWorld(l.ankle.clone());
+      feet.push(ankle);
+      const axis = ankle.clone().sub(hip).normalize();
+      const off = knee.sub(hip);
+      const pole = off.addScaledVector(axis, -off.dot(axis));
+      poles.push(pole.lengthSq() > 1e-6 ? pole.normalize() : fwd.clone());
+    }
     // Drop the body, and any other chain hanging off the root (some tails do), but not the feet.
     const drop = Math.max(0, height * t.drop * k - lift);
     for (const bone of this.dropped) {
@@ -473,12 +506,7 @@ class DuckRig {
     rotateWorld(b.Head, side, -(lean + t.neck * k + t.head * k));
     rotateWorld(b.Tail1, side, -t.tail * k);
     // Re-bend each leg so its ankle stays where the run cycle put it: knees bend, feet stride.
-    this.legs.forEach((l, i) => {
-      for (let it = 0; it < 4; it++) {
-        aimWorld(l.low, l.low.localToWorld(_v3.copy(l.ankle)).clone(), feet[i]);
-        aimWorld(l.up, l.low.localToWorld(_v3.copy(l.ankle)).clone(), feet[i]);
-      }
-    });
+    this.legs.forEach((l, i) => twoBoneIK(l, feet[i], poles[i]));
   }
 }
 
@@ -509,8 +537,8 @@ class DinoActor {
     this.mixer = new T.AnimationMixer(inner);
     for (const [k, clip] of Object.entries(model.clips)) if (clip) this.actions[k] = this.mixer.clipAction(clip);
     this.rig = this.actions.duck ? null : DuckRig.make(inner, this.avatar.model);
-    // A sample of body, head and tail vertices (not legs: IK keeps those on the ground), to
-    // find how low the crouch has pushed the rest of the model.
+    // A sample of body, head, tail and thigh vertices, to find how low the crouch has pushed
+    // the model (shins and feet are left out: IK keeps the ankles where the run put them).
     this.samples = [];
     if (this.rig) inner.traverse((o) => {
       if (!o.isSkinnedMesh) return;
@@ -520,7 +548,8 @@ class DinoActor {
         let best = 0, bw = -1;
         for (let c = 0; c < 4; c++) { const wgt = sw.getComponent(i, c); if (wgt > bw) { bw = wgt; best = si.getComponent(i, c); } }
         const bone = o.skeleton.bones[best];
-        if (bone && !/Leg|Foot|Pole/.test(bone.name)) this.samples.push([o, i]);
+        // Thighs count (that's where a sunk knee shows); shins and feet are pinned by IK.
+        if (bone && !/LowLeg|Foot|Pole/.test(bone.name)) this.samples.push([o, i]);
       }
     });
     this.duckK = 0;
@@ -587,6 +616,12 @@ class DinoActor {
     for (const [mesh, i] of this.samples) {
       mesh.getVertexPosition(i, _v1).applyMatrix4(mesh.matrixWorld);
       if (_v1.y < min) min = _v1.y;
+    }
+    // The knee joints too: a knee folded under the ground is exactly what to avoid.
+    if (this.rig) for (const l of this.rig.legs) {
+      l.low.getWorldPosition(_v1);
+      if (_v1.y - KNEE_R < min) min = _v1.y - KNEE_R; // the joint has thickness
+
     }
     return min === Infinity ? 0 : min - this.root.matrixWorld.elements[13];
   }
