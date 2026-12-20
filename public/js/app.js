@@ -106,6 +106,15 @@
       const o = el('option', null, label(n)); o.value = n; if (n === value) o.selected = true; sel.append(o);
     }
   }
+  // Race goals: 0 is last dino standing, anything else is first to that score.
+  const goalName = (g) => (g ? `Race to ${g.toLocaleString('en-US')}` : 'Last dino standing');
+  function fillGoals(sel, value) {
+    sel.innerHTML = '';
+    for (const g of [0, ...C.RACE_GOALS]) {
+      const o = el('option', null, goalName(g)); o.value = g; if (g === value) o.selected = true; sel.append(o);
+    }
+  }
+  const fmtTime = (t) => t.toFixed(1) + ' s';
   const myName = () => ($('#name').value.trim() || 'Player').slice(0, 16);
 
   // ---------------- graphics: 3D or classic ----------------
@@ -312,7 +321,7 @@
       $('#results').hidden = true;
       startSession({
         mode: 'net', gameId: m.g, seed: m.seed, startAt: m.startAt, entrants: m.entrants, meId: Net.id,
-        spectate: !!m.spectate, botLevel: m.botLevel,
+        spectate: !!m.spectate, botLevel: m.botLevel, goal: m.goal,
       });
     },
     // In-race messages carry their race's id; anything from another race is ignored.
@@ -320,6 +329,7 @@
     died(m) { const s = raceOf(m); if (s) s.onDied(m); },
     boost(m) { const s = raceOf(m); if (s) s.onBoost(m); },
     boostNo(m) { const s = raceOf(m); if (s) s.onBoostDenied(m); },
+    finish(m) { const s = raceOf(m); if (s) s.onFinish(m.id, m.k); },
     results(m) { const s = raceOf(m); if (s) s.finish(m.ranking); },
     error(m) {
       toast(m.msg);
@@ -365,7 +375,8 @@
       const info = el('div', 'info');
       info.append(el('b', null, r.name));
       const bots = r.bots ? ` · ${r.bots} computer` : '';
-      info.append(el('span', 'muted small', `${r.code} · ${r.players}/${r.max} players${bots}${r.phase === 'playing' ? ' · racing' : ''}`));
+      const goal = r.goal ? ` · to ${r.goal.toLocaleString('en-US')}` : '';
+      info.append(el('span', 'muted small', `${r.code} · ${r.players}/${r.max} players${bots}${goal}${r.phase === 'playing' ? ' · racing' : ''}`));
       const btn = el('button', 'btn small', r.players >= r.max ? 'Full' : 'Join');
       btn.disabled = r.players >= r.max;
       btn.onclick = () => joinCode(r.code);
@@ -427,6 +438,7 @@
     if (isHost) {
       fillSelect($('#h-max'), Math.max(2, humans), 10, r.settings.maxPlayers);
       $('#h-level').value = r.settings.botLevel;
+      fillGoals($('#h-goal'), r.settings.goal || 0);
       $('#h-fill').checked = r.settings.fillBots;
       $('#h-public').checked = r.settings.isPublic;
       $('#btn-addbot').disabled = r.members.length >= r.settings.maxPlayers;
@@ -437,7 +449,7 @@
     const bots = r.members.length - humans + (r.settings.fillBots ? empty : 0);
     $('#l-summary').textContent =
       `${humans} ${humans === 1 ? 'person' : 'people'}` + (bots ? ` + ${bots} computer ${bots === 1 ? 'dino' : 'dinos'}` : '') +
-      ` · ${r.settings.botLevel} computer skill` + (r.settings.isPublic ? ' · public' : ' · private — share the code');
+      ` · ${goalName(r.settings.goal || 0).toLowerCase()} · ${r.settings.botLevel} computer skill` + (r.settings.isPublic ? ' · public' : ' · private — share the code');
   }
 
   // ---------------- race session ----------------
@@ -445,7 +457,9 @@
     constructor(o) {
       this.mode = o.mode;
       this.gameId = o.gameId;
-      this.world = new C.World(o.seed);
+      this.world = new C.World(o.seed, o.goal || 0);
+      this.goal = this.world.goal;
+      this.firstFinish = null;
       this.clock = o.mode === 'net' ? () => Net.now() : () => Date.now();
       this.startAt = o.startAt;
       this.meId = o.spectate ? null : o.meId;
@@ -453,7 +467,7 @@
       o.entrants.forEach((e, i) => this.players.set(e.id, {
         id: e.id, name: e.name, avatar: e.avatar, color: e.color || C.avatarOf(e.avatar).color, bot: e.bot, slot: i,
         y: 0, ty: 0, duck: false, alive: true, score: 0, deathTick: 0, deathDist: null, me: e.id === this.meId,
-        ahead: 0, tahead: 0, boostEnd: 0,
+        ahead: 0, tahead: 0, boostEnd: 0, stunned: false, ghost: false, finishTick: -1,
       }));
       if (!this.players.has(this.meId)) this.meId = null;
       this.dino = this.meId ? C.newDino() : null;
@@ -500,6 +514,11 @@
             if (this.mode === 'net') Net.send({ t: 'boost', g: this.gameId, k: this.world.tick });
           }
           if (died) this.onMyDeath();
+          if (d.crashTick === this.world.tick) this.onMyCrash();
+          if (d.finishTick === this.world.tick) {
+            this.onFinish(this.meId, d.finishTick);
+            if (this.mode === 'net') Net.send({ t: 'finish', g: this.gameId, k: d.finishTick });
+          }
           else if (this.mode === 'net' && this.world.tick % 3 === 0) {
             Net.send({ t: 'state', g: this.gameId, k: this.world.tick, y: Math.round(d.y), d: C.isDucking(d) ? 1 : 0 });
           }
@@ -507,8 +526,11 @@
         for (const [id, b] of this.bots) {
           if (C.stepDino(b.dino, b.ai.decide(b.dino, this.world), this.world)) this.markDead(id, b.dino.deathTick, b.dino.deathDist);
           if (b.dino.boostStart === this.world.tick) this.players.get(id).boostEnd = b.dino.boostEnd;
+          if (b.dino.finishTick === this.world.tick) this.onFinish(id, b.dino.finishTick);
         }
         if (this.mode === 'local' && !this.alive()) { this.finishLocal(); break; }
+        // A race ends half a second after the first finish (the server does the same online).
+        if (this.mode === 'local' && this.firstFinish != null && this.world.tick >= this.firstFinish + 30) { this.finishLocal(); break; }
       }
       // How far this frame sits into the next tick: drawing there instead of at the last whole
       // tick keeps motion smooth on screens that don't refresh at exactly the tick rate.
@@ -518,15 +540,19 @@
 
     sync() {
       const w = this.world;
+      // A stunned dino stands still: hold it back by the part of a tick drawn past the last one.
+      const held = (d) => d.ahead - (C.isStunned(d, w.tick + 1) && !this.over ? w.speed * C.DT * (this.frac || 0) : 0);
       for (const p of this.players.values()) {
         if (p.me) {
           const d = this.dino;
           p.y = predictY(d, this.frac); p.duck = C.isDucking(d); p.alive = d.alive;
-          p.ahead = d.ahead; p.boostEnd = d.boostEnd;
+          p.ahead = held(d); p.boostEnd = d.boostEnd;
+          p.stunned = C.isStunned(d, w.tick); p.ghost = !p.stunned && C.isGhost(d, w.tick);
           p.score = d.alive ? C.scoreOf(C.distOf(d, w)) : C.scoreOf(d.deathDist);
         } else if (this.bots.has(p.id)) {
           const d = this.bots.get(p.id).dino;
-          p.y = predictY(d, this.frac); p.duck = C.isDucking(d); p.ahead = d.ahead;
+          p.y = predictY(d, this.frac); p.duck = C.isDucking(d); p.ahead = held(d);
+          p.stunned = C.isStunned(d, w.tick); p.ghost = !p.stunned && C.isGhost(d, w.tick);
           if (p.alive) p.score = C.scoreOf(C.distOf(d, w));
         } else {
           p.y += (p.ty - p.y) * 0.5;
@@ -564,6 +590,21 @@
       if (this.mode === 'net') Net.send({ t: 'dead', g: this.gameId, tick: d.deathTick, dist: d.deathDist });
     }
 
+    // A race crash: knocked down for a moment, then back up. Not out.
+    onMyCrash() {
+      Sound.die();
+      if (navigator.vibrate) navigator.vibrate(120);
+      if (this.mode === 'net') Net.send({ t: 'crash', g: this.gameId, k: this.dino.crashTick });
+    }
+
+    onFinish(id, k) {
+      const p = this.players.get(id);
+      if (!p || p.finishTick >= 0) return;
+      p.finishTick = k;
+      if (this.firstFinish == null || k < this.firstFinish) this.firstFinish = k;
+      if (p.me || this.firstFinish === k) Sound.go();
+    }
+
     markDead(id, tick, dist) {
       const p = this.players.get(id);
       if (!p || !p.alive) return;
@@ -574,10 +615,11 @@
     }
 
     onSnap(m) {
-      for (const [id, y, duck, alive, ahead] of m.p) {
+      for (const [id, y, duck, alive, ahead, st] of m.p) {
         const p = this.players.get(id);
         if (!p || p.me) continue;
         p.ty = y; p.duck = !!duck;
+        p.stunned = st === 1; p.ghost = st === 2;
         if (ahead != null) p.tahead = ahead;
         if (!alive && p.alive) { p.alive = false; p.deathTick = this.world.tick; p.deathDist = this.world.dist + p.ahead; }
       }
@@ -593,7 +635,7 @@
       const d = this.dino;
       if (!d || !d.alive || d.boostEnd !== m.k + C.BOOST_TICKS) return;
       const ran = Math.max(0, Math.min(this.world.tick, d.boostEnd) - m.k + 1);
-      d.ahead = Math.max(0, d.ahead - C.boostExtra(this.world.speed) * ran);
+      d.ahead -= C.boostExtra(this.world.speed) * ran;
       d.boostEnd = 0;
       toast('Boost not allowed by the server.');
     }
@@ -611,10 +653,14 @@
     }
 
     finishLocal() {
+      const fin = (p) => (p.finishTick >= 0 ? p.finishTick : Infinity);
       const ranking = [...this.players.values()]
-        .sort((a, b) => b.score - a.score)
-        .map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, color: p.color, bot: p.bot, score: p.score }));
-      this.finish(ranking);
+        .sort((a, b) => fin(a) - fin(b) || b.score - a.score)
+        .map((p) => ({
+          id: p.id, name: p.name, avatar: p.avatar, color: p.color, bot: p.bot, score: p.score,
+          time: p.finishTick >= 0 ? p.finishTick / C.TICK_RATE : null,
+        }));
+      this.finish(C.placeRanking(ranking));
     }
 
     finish(ranking) {
@@ -629,12 +675,17 @@
       const others = this.players.size - 1;
       let banner = '', sub = '';
       const countdown = this.startAt - this.clock();
-      if (!this.meId) { banner = 'Spectating'; sub = 'You will race in the next round'; }
+      const winner = this.firstFinish != null && [...this.players.values()].find((p) => p.finishTick === this.firstFinish);
+      if (winner) {
+        banner = winner.me ? `🏁 You reached ${this.goal.toLocaleString('en-US')}!` : `🏁 ${winner.name.replace(/^🤖 /, '')} reached ${this.goal.toLocaleString('en-US')}!`;
+        if (me && me.finishTick >= 0) sub = `Finished in ${fmtTime(me.finishTick / C.TICK_RATE)}`;
+      } else if (!this.meId) { banner = 'Spectating'; sub = 'You will race in the next round'; }
+      else if (me && me.stunned) { banner = '💫 Crashed!'; sub = 'Back on your feet in a moment'; }
       else if (me && !me.alive) {
         banner = (this.newHi ? 'New best! ' : 'Crashed at ') + me.score;
         const n = this.alive();
         if (n && !this.over) sub = `Watching — ${n} still running`;
-      } else if (me && others > 0 && this.alive() === 1 && countdown < 0) {
+      } else if (!this.goal && me && others > 0 && this.alive() === 1 && countdown < 0) {
         banner = '🏆 Last dino standing!'; sub = 'Keep running for a high score';
       }
       // Where the shared world is this frame, part way into the next tick.
@@ -642,7 +693,7 @@
       const dist = wdist + this.viewAhead;
       const myDino = this.dino && this.dino.alive ? this.dino : null;
       return {
-        world: this.world, players: [...this.players.values()], countdown, banner, subBanner: sub, hi: this.hi,
+        world: this.world, players: [...this.players.values()], countdown, banner, subBanner: sub, hi: this.hi, goal: this.goal,
         dist, wdist, night: C.nightAt(dist), speed: myDino ? C.speedOf(myDino, this.world) : this.world.speed,
         boost: this.boostInfo(), hints: controlHints(),
       };
@@ -681,12 +732,17 @@
     const medals = ['🥇', '🥈', '🥉'];
     s.ranking.forEach((r, i) => {
       const li = el('li', r.id === s.meId ? 'me' : '');
-      li.append(el('span', 'pos', medals[i] || String(i + 1)), avatarImg(r.avatar, 'ava-mini'), el('span', 'nm', r.name + (r.left ? ' (left)' : '')), el('span', 'sc', String(r.score)));
+      const sc = r.time != null ? '🏁 ' + fmtTime(r.time) : String(r.score);
+      const place = r.place || i + 1;
+      li.append(el('span', 'pos', medals[place - 1] || String(place)), avatarImg(r.avatar, 'ava-mini'), el('span', 'nm', r.name + (r.left ? ' (left)' : '')), el('span', 'sc', sc));
       list.append(li);
     });
-    const myPos = s.ranking.findIndex((r) => r.id === s.meId);
-    $('#r-title').textContent = s.ranking.length === 1 ? `Score ${s.ranking[0].score}`
-      : myPos === 0 ? 'You win! 🎉' : myPos > 0 ? `You placed #${myPos + 1}` : 'Race over';
+    const mine = s.ranking.find((r) => r.id === s.meId);
+    const myPos = mine ? (mine.place || s.ranking.indexOf(mine) + 1) - 1 : -1;
+    const shared = mine && s.ranking.filter((r) => r.place && r.place === mine.place).length > 1;
+    const solo = s.ranking[0];
+    $('#r-title').textContent = s.ranking.length === 1 ? (solo.time != null ? `${s.goal.toLocaleString('en-US')} in ${fmtTime(solo.time)}` : `Score ${solo.score}`)
+      : myPos === 0 ? (shared ? 'Dead heat — you share the win! 🎉' : 'You win! 🎉') : myPos > 0 ? `You placed #${myPos + 1}` : 'Race over';
     const net = s.mode === 'net';
     const isHost = net && state.room && state.room.hostId === Net.id;
     $('#btn-again').hidden = net && !isHost;
@@ -1066,12 +1122,15 @@
     fillSelect($('#s-bots'), 1, 9, 3);
     $('#c-level').value = store.get('level', 'normal');
     $('#s-level').value = store.get('level', 'normal');
+    fillGoals($('#c-goal'), store.get('goal', 0));
+    fillGoals($('#s-goal'), store.get('goal', 0));
 
     $('#btn-create').onclick = () => {
       saveName();
       store.set('level', $('#c-level').value);
+      store.set('goal', +$('#c-goal').value);
       Net.send({
-        t: 'create', name: $('#c-name').value, maxPlayers: +$('#c-max').value, botLevel: $('#c-level').value,
+        t: 'create', name: $('#c-name').value, maxPlayers: +$('#c-max').value, botLevel: $('#c-level').value, goal: +$('#c-goal').value,
         fillBots: $('#c-fill').checked, isPublic: $('#c-public').checked,
       });
     };
@@ -1082,12 +1141,13 @@
     const solo = (bots) => {
       store.set('name', myName());
       store.set('level', $('#s-level').value);
+      store.set('goal', +$('#s-goal').value);
       const entrants = [{ id: 'me', name: myName(), avatar: state.avatar, bot: false }];
       const names = [...C.BOT_NAMES].sort(() => Math.random() - 0.5);
       // Computer players take the other avatars, so nobody shares one.
       const free = C.AVATARS.filter((a) => a.id !== state.avatar).sort(() => Math.random() - 0.5);
       for (let i = 0; i < bots; i++) entrants.push({ id: 'b' + i, name: '🤖 ' + names[i], avatar: free[i].id, bot: true });
-      startSession({ mode: 'local', gameId: newGameId(), seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value });
+      startSession({ mode: 'local', gameId: newGameId(), seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value, goal: +$('#s-goal').value });
       state.lastSolo = bots;
     };
     $('#btn-solo').onclick = () => { Fullscreen.wanted = true; Fullscreen.enter(); solo(+$('#s-bots').value); };
@@ -1107,6 +1167,7 @@
     $('#h-max').onchange = (e) => Net.send({ t: 'settings', maxPlayers: +e.target.value });
     $('#h-level').onchange = (e) => Net.send({ t: 'settings', botLevel: e.target.value });
     $('#h-fill').onchange = (e) => Net.send({ t: 'settings', fillBots: e.target.checked });
+    $('#h-goal').onchange = (e) => Net.send({ t: 'settings', goal: +e.target.value });
     $('#h-public').onchange = (e) => Net.send({ t: 'settings', isPublic: e.target.checked });
     $('#btn-addbot').onclick = () => Net.send({ t: 'addBot' });
     $('#btn-rmbot').onclick = () => Net.send({ t: 'removeBot' });

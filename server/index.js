@@ -16,6 +16,8 @@ const COUNTDOWN_MS = 3500;
 const SNAP_EVERY = 3; // ticks → 20 Hz
 const BOOST_LATE = 90;  // ticks a boost request may trail the server clock (network delay)
 const BOOST_EARLY = 30; // ticks it may lead it (clock drift)
+const FINISH_GRACE = 30; // ticks a race stays open after the first finish, for finishes still in flight
+const FINISH_SLACK = 1500; // how far short of the goal (by our account) a person may claim to finish
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -140,7 +142,7 @@ function claimAvatar(room, m, id) {
 function roomView(room) {
   return {
     t: 'room', code: room.code, name: room.name, hostId: room.hostId, phase: room.phase,
-    settings: { maxPlayers: room.maxPlayers, isPublic: room.isPublic, botLevel: room.botLevel, fillBots: room.fillBots },
+    settings: { maxPlayers: room.maxPlayers, isPublic: room.isPublic, botLevel: room.botLevel, fillBots: room.fillBots, goal: room.goal },
     members: members(room).map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, color: m.color, bot: !!m.bot, wins: room.wins.get(m.id) || 0 })),
   };
 }
@@ -154,7 +156,7 @@ const pushRoom = (room) => broadcast(room, roomView(room));
 function publicRooms() {
   return [...rooms.values()]
     .filter((r) => r.isPublic)
-    .map((r) => ({ code: r.code, name: r.name, players: humans(r).length, bots: r.members.size - humans(r).length, max: r.maxPlayers, phase: r.phase }))
+    .map((r) => ({ code: r.code, name: r.name, players: humans(r).length, bots: r.members.size - humans(r).length, max: r.maxPlayers, phase: r.phase, goal: r.goal }))
     .slice(0, 30);
 }
 
@@ -200,15 +202,18 @@ function startGame(room) {
   if (room.fillBots) while (room.members.size < room.maxPlayers && addBot(room));
   const seed = (Math.random() * 2 ** 32) >>> 0;
   const startAt = Date.now() + COUNTDOWN_MS;
-  const world = new C.World(seed);
+  const world = new C.World(seed, room.goal);
   // Every race gets its own id, even in the same room. Boost charges and every in-race
   // message are tied to it, so nothing carries over from (or replays into) another race.
-  const game = { id: crypto.randomUUID(), seed, startAt, world, humans: new Map(), bots: new Map(), entrants: new Map(), timer: null, over: false };
+  const game = {
+    id: crypto.randomUUID(), seed, startAt, world, goal: world.goal, firstFinish: null,
+    humans: new Map(), bots: new Map(), entrants: new Map(), timer: null, over: false,
+  };
   let i = 0;
   for (const m of room.members.values()) {
     game.entrants.set(m.id, { name: m.name, avatar: m.avatar, color: m.color });
     if (m.bot) game.bots.set(m.id, { dino: C.newDino(), ai: new C.Bot(room.botLevel, seed + 977 * ++i) });
-    else game.humans.set(m.id, { alive: true, y: 0, duck: 0, dist: 0, tick: 0, ahead: 0, boostEnd: 0, boostsUsed: 0 });
+    else game.humans.set(m.id, { alive: true, y: 0, duck: 0, dist: 0, tick: 0, ahead: 0, boostEnd: 0, boostsUsed: 0, stunEnd: 0, ghostEnd: 0, finishTick: -1 });
   }
   room.game = game;
   room.phase = 'playing';
@@ -220,7 +225,7 @@ function startGame(room) {
 function startMsg(room) {
   const g = room.game;
   return {
-    t: 'start', g: g.id, seed: g.seed, startAt: g.startAt, botLevel: room.botLevel,
+    t: 'start', g: g.id, seed: g.seed, startAt: g.startAt, botLevel: room.botLevel, goal: g.goal,
     entrants: members(room).filter((m) => g.humans.has(m.id) || g.bots.has(m.id))
       .map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, color: m.color, bot: !!m.bot })),
   };
@@ -237,10 +242,12 @@ function tickGame(room) {
       const died = C.stepDino(b.dino, b.ai.decide(b.dino, g.world), g.world);
       if (b.dino.boostStart === g.world.tick) broadcast(room, { t: 'boost', g: g.id, id, k: g.world.tick });
       if (died) broadcast(room, { t: 'died', g: g.id, id, tick: g.world.tick, dist: b.dino.deathDist });
+      if (b.dino.finishTick === g.world.tick) markFinish(room, id, g.world.tick);
     }
-    // The server's own account of how far each person has boosted ahead.
+    // The server's own account of how far each person has boosted ahead (or, stunned, fallen behind).
     for (const h of g.humans.values()) {
       if (h.alive && C.isBoosting(h, g.world.tick)) h.ahead += C.boostExtra(g.world.speed);
+      if (h.alive && C.isStunned(h, g.world.tick)) h.ahead -= C.stunLoss(g.world.speed);
     }
     if (g.world.tick % SNAP_EVERY === 0) sendSnap(room);
     // A human whose updates stopped long ago (tab closed without a clean disconnect) is out.
@@ -254,8 +261,11 @@ function tickGame(room) {
 function sendSnap(room) {
   const g = room.game;
   const p = [];
-  for (const [id, b] of g.bots) p.push([id, Math.round(b.dino.y), C.isDucking(b.dino) ? 1 : 0, b.dino.alive ? 1 : 0, Math.round(b.dino.ahead)]);
-  for (const [id, h] of g.humans) p.push([id, Math.round(h.y), h.duck ? 1 : 0, h.alive ? 1 : 0, Math.round(h.ahead)]);
+  const k = g.world.tick;
+  // Last field: 1 stunned after a race crash, 2 blinking back in, 0 running.
+  const st = (d) => (C.isStunned(d, k) ? 1 : C.isGhost(d, k) ? 2 : 0);
+  for (const [id, b] of g.bots) p.push([id, Math.round(b.dino.y), C.isDucking(b.dino) ? 1 : 0, b.dino.alive ? 1 : 0, Math.round(b.dino.ahead), st(b.dino)]);
+  for (const [id, h] of g.humans) p.push([id, Math.round(h.y), h.duck ? 1 : 0, h.alive ? 1 : 0, Math.round(h.ahead), st(h)]);
   broadcast(room, { t: 'snap', g: g.id, k: g.world.tick, p });
 }
 
@@ -275,7 +285,7 @@ function tryBoost(room, id, k) {
   const h = g.humans.get(id);
   const now = g.world.tick;
   k = k | 0;
-  const ok = h && h.alive && k >= now - BOOST_LATE && k <= now + BOOST_EARLY && k >= h.boostEnd &&
+  const ok = h && h.alive && k >= now - BOOST_LATE && k <= now + BOOST_EARLY && k >= h.boostEnd && k >= h.stunEnd &&
     C.boostCharges(h.boostsUsed, Math.min(k, now)) > 0 &&
     // The night eases in and out over a few seconds, which covers the request's delay.
     C.nightAt(g.world.dist + h.ahead) > 0;
@@ -289,27 +299,71 @@ function tryBoost(room, id, k) {
   return true;
 }
 
+// A person crashed at their tick `k` in a race: stand them still in our account too,
+// catching up on the ticks that already went by.
+function humanCrash(room, id, k) {
+  const g = room.game;
+  const h = g.humans.get(id);
+  const now = g.world.tick;
+  k = k | 0;
+  if (!g.goal || !h || !h.alive || k < now - BOOST_LATE || k > now + BOOST_EARLY || k < h.ghostEnd) return;
+  // Take back boost distance we credited after the crash.
+  if (h.boostEnd > k) h.ahead -= C.boostExtra(g.world.speed) * Math.max(0, Math.min(now, h.boostEnd) - k);
+  C.crash(h, k);
+  h.ahead -= C.stunLoss(g.world.speed) * Math.max(0, Math.min(now, k + C.STUN_TICKS) - k);
+}
+
+// A person says they reached the goal at their tick `k`. Accept it if our own account of
+// their distance at that tick is close enough.
+function humanFinish(room, id, k) {
+  const g = room.game;
+  const h = g.humans.get(id);
+  const now = g.world.tick;
+  k = k | 0;
+  if (!g.goal || !h || !h.alive || h.finishTick >= 0 || k < now - BOOST_LATE || k > now + BOOST_EARLY) return;
+  const est = g.world.dist + h.ahead - g.world.speed * C.DT * (now - k);
+  if (est < g.goal * 10 - FINISH_SLACK) return;
+  markFinish(room, id, k);
+}
+
+function markFinish(room, id, k) {
+  const g = room.game;
+  const h = g.humans.get(id);
+  if (h) h.finishTick = k;
+  if (g.firstFinish == null || k < g.firstFinish) g.firstFinish = k;
+  broadcast(room, { t: 'finish', g: g.id, id, k });
+}
+
 function checkEnd(room) {
   const g = room.game;
   if (!g || g.over) return false;
   const anyAlive = [...g.humans.values()].some((h) => h.alive) || [...g.bots.values()].some((b) => b.dino.alive);
-  if (anyAlive && humans(room).length) return false;
+  // A race ends a moment after the first finish, so finishes still on their way can count.
+  const raceDone = g.goal && g.firstFinish != null && g.world.tick >= g.firstFinish + FINISH_GRACE;
+  if (anyAlive && humans(room).length && !raceDone) return false;
   g.over = true;
   const byId = new Map(members(room).map((m) => [m.id, m]));
   const ranking = [];
-  for (const [id, h] of g.humans) ranking.push({ id, dist: h.dist, tick: h.deathTick ?? g.world.tick });
-  for (const [id, b] of g.bots) ranking.push({ id, dist: b.dino.deathDist, tick: b.dino.deathTick });
-  ranking.sort((a, b) => b.dist - a.dist);
+  const fin = (t) => (t != null && t >= 0 ? t : null);
+  for (const [id, h] of g.humans) ranking.push({ id, dist: h.alive ? g.world.dist + h.ahead : h.dist, finish: fin(h.finishTick) });
+  for (const [id, b] of g.bots) ranking.push({ id, dist: b.dino.alive ? C.distOf(b.dino, g.world) : b.dino.deathDist, finish: fin(b.dino.finishTick) });
+  // Finishers in the order they crossed the line, then everyone else by distance.
+  ranking.sort((a, b) => (a.finish ?? Infinity) - (b.finish ?? Infinity) || b.dist - a.dist);
   const out = ranking.map((r) => {
     const m = byId.get(r.id);
     const e = g.entrants.get(r.id);
-    return { id: r.id, name: m ? m.name : e.name, avatar: e.avatar, color: e.color, bot: r.id[0] === 'b', score: C.scoreOf(r.dist), left: !m };
+    return {
+      id: r.id, name: m ? m.name : e.name, avatar: e.avatar, color: e.color, bot: r.id[0] === 'b', score: C.scoreOf(r.dist), left: !m,
+      time: r.finish != null ? r.finish / C.TICK_RATE : null,
+    };
   });
-  const winner = out.find((r) => !r.left);
-  if (winner) room.wins.set(winner.id, (room.wins.get(winner.id) || 0) + 1);
+  C.placeRanking(out);
+  // Everyone still here who shares first place gets the win (a dead heat is a shared win).
+  const top = out.find((r) => !r.left);
+  for (const r of out) if (top && !r.left && r.place === top.place) room.wins.set(r.id, (room.wins.get(r.id) || 0) + 1);
   stopGame(room);
   room.phase = 'lobby';
-  broadcast(room, { t: 'results', g: g.id, ranking: out });
+  broadcast(room, { t: 'results', g: g.id, goal: g.goal, ranking: out });
   pushRoom(room);
   return true;
 }
@@ -367,6 +421,7 @@ function handle(client, m) {
         code: newCode(), name: clean(m.name, 24) || `${client.name}'s room`, hostId: client.id,
         maxPlayers: clamp(m.maxPlayers ?? 4, MIN_PLAYERS, MAX_PLAYERS), isPublic: !!m.isPublic,
         botLevel: C.BOT_LEVELS[m.botLevel] ? m.botLevel : 'normal', fillBots: m.fillBots !== false,
+        goal: C.isGoal(+m.goal) ? +m.goal : 0,
         members: new Map(), wins: new Map(), phase: 'lobby', game: null,
       };
       rooms.set(r.code, r);
@@ -394,6 +449,7 @@ function handle(client, m) {
       if (m.isPublic != null) room.isPublic = !!m.isPublic;
       if (m.fillBots != null) room.fillBots = !!m.fillBots;
       if (m.botLevel && C.BOT_LEVELS[m.botLevel]) room.botLevel = m.botLevel;
+      if (m.goal != null) room.goal = C.isGoal(+m.goal) ? +m.goal : 0;
       return pushRoom(room);
     }
     case 'addBot': if (isHost && room.phase === 'lobby' && addBot(room)) pushRoom(room); return;
@@ -427,6 +483,18 @@ function handle(client, m) {
       const dist = Math.min(+m.dist || 0, g.world.dist + h.ahead + 2000);
       killHuman(room, client.id, tick, dist);
       checkEnd(room);
+      return;
+    }
+    case 'crash': {
+      const g = room && room.game;
+      if (!g || m.g !== g.id) return;
+      humanCrash(room, client.id, m.k);
+      return;
+    }
+    case 'finish': {
+      const g = room && room.game;
+      if (!g || m.g !== g.id) return;
+      humanFinish(room, client.id, m.k);
       return;
     }
     case 'boost': {

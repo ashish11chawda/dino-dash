@@ -20,6 +20,8 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const damp = (cur, target, rate, dt) => lerp(cur, target, 1 - Math.exp(-rate * dt));
 const col = (hex) => new T.Color(hex);
 const dpr = () => Math.min(window.devicePixelRatio || 1, MAX_DPR);
+// A racer's entry in the live standings: crashed out ✕, finished 🏁, knocked down 💫.
+const standing = (p) => (!p.alive ? '✕ ' : p.finishTick >= 0 ? '🏁 ' : p.stunned ? '💫 ' : '') + p.score;
 
 function makeRenderer(canvas, alpha = false) {
   const r = new T.WebGLRenderer({ canvas, antialias: true, alpha, preserveDrawingBuffer: alpha, powerPreference: 'high-performance' });
@@ -657,7 +659,7 @@ class DinoActor {
   update(p, ctx) {
     const airborne = p.y > 0.5;
     let want = ctx.pose && this.actions[ctx.pose] ? ctx.pose : 'run';
-    if (!p.alive) want = 'death';
+    if (!p.alive || p.stunned) want = 'death';
     else if (ctx.countdown > 0) want = 'idle';
     else if (airborne) want = 'jump';
     else if (p.duck && this.actions.duck) want = 'duck';
@@ -876,7 +878,8 @@ class Renderer {
       if (!a) continue;
       const boosting = p.alive && C.isBoosting(p, world.tick);
       const x = p.alive ? C.DINO_X + (WD + (p.ahead || 0) - W) : C.DINO_X - (W - (p.deathDist ?? W));
-      a.root.visible = !p.gone && x > -400 && x < 2200;
+      // Blinking back in after a race crash.
+      a.root.visible = !p.gone && x > -400 && x < 2200 && !(p.ghost && Math.floor(now / 90) % 2);
       a.root.position.x = x;
       a.root.position.y = p.alive ? p.y : 0;
       a.boosting = boosting;
@@ -983,8 +986,9 @@ class Renderer {
     // The camera holds still: it frames the pack and lets the dinos do the moving. (Following
     // jumps, swinging with the course or zooming with speed made the whole view swim.)
     c.fov = 34 + Math.max(0, this.lanes - 4) * 1.3; // wider for big packs
-    if (me && !me.alive && !c.died) { c.died = true; c.shake = 1; }
-    if (me && me.alive) c.died = false;
+    const down = me && (!me.alive || me.stunned);
+    if (down && !c.died) { c.died = true; c.shake = 1; }
+    if (me && !down) c.died = false;
     c.shake = Math.max(0, c.shake - dt * 2.5);
 
     const depth = -back;
@@ -1139,7 +1143,7 @@ class Renderer {
     const score = me && me.me ? me.score : view.world.score;
     const pad = (n) => String(n).padStart(5, '0');
     text(pad(score), W - 12, 10, 24, ink, 'right', 3);
-    text('HI ' + pad(Math.max(view.hi || 0, me && me.me && me.alive ? score : 0)), W - 12, 40, 11, '#ffd27a', 'right');
+    text(view.goal ? '🏁 ' + pad(view.goal) : 'HI ' + pad(Math.max(view.hi || 0, me && me.me && me.alive ? score : 0)), W - 12, 40, 11, '#ffd27a', 'right');
 
     // Live standings
     if (view.players.length > 1) {
@@ -1163,7 +1167,7 @@ class Renderer {
         ctx.fillStyle = p.me ? '#ffd23f' : ink;
         ctx.fillText(name, 29, y);
         ctx.textAlign = 'right';
-        ctx.fillText(p.alive ? String(p.score) : '✕ ' + p.score, 8 + boxW - 8, y);
+        ctx.fillText(standing(p), 8 + boxW - 8, y);
       });
       ctx.globalAlpha = 1;
     }

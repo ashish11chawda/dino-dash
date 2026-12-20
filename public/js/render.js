@@ -2,6 +2,8 @@
 (function () {
   'use strict';
   const C = window.DinoCore;
+  // A racer's entry in the live standings: crashed out ✕, finished 🏁, knocked down 💫.
+  const standing = (p) => (!p.alive ? '✕ ' : p.finishTick >= 0 ? '🏁 ' : p.stunned ? '💫 ' : '') + p.score;
   const VIEW_H = 260;
   const GROUND = 205;
 
@@ -302,8 +304,10 @@
           if (p.alive && !solo) tags.push({ p, x, y: g - 30, alpha: 0.85, edge: x < 0 ? 'left' : 'right' });
           continue;
         }
+        // Knocked down after a race crash, then blinking back in.
+        if (p.ghost && Math.floor(performance.now() / 90) % 2) alpha *= 0.25;
         if (p.alive && C.isBoosting(p, world.tick)) drawStreaks(ctx, x, g, p.y, world.tick, alpha);
-        drawDino(ctx, x, g, p, p.color, runFrame + (p.me ? 0 : (p.slot || 0)), alpha);
+        drawDino(ctx, x, g, p.stunned ? { y: p.y, duck: false, alive: false } : p, p.color, runFrame + (p.me ? 0 : (p.slot || 0)), alpha);
         if (!solo) tags.push({ p, x, y: g - p.y - 22, alpha });
       }
       // Name tags left of each dino, drawn last so dinos never hide them.
@@ -372,7 +376,7 @@
       const pad = (n) => String(n).padStart(5, '0');
       ctx.fillText(pad(score), W - 12, 10);
       ctx.globalAlpha = 0.55;
-      ctx.fillText('HI ' + pad(Math.max(view.hi || 0, me && me.alive ? score : 0)), W - 80, 10);
+      ctx.fillText(view.goal ? 'GOAL ' + pad(view.goal) : 'HI ' + pad(Math.max(view.hi || 0, me && me.alive ? score : 0)), W - 80, 10);
       ctx.globalAlpha = 1;
 
       // Live standings
@@ -396,7 +400,7 @@
           let name = p.me ? 'You' : p.name; if (name.length > 12) name = name.slice(0, 11) + '…';
           ctx.fillText(name, bx + 35, y + 1);
           ctx.textAlign = 'right';
-          ctx.fillText(p.alive ? String(p.score) : '✕ ' + p.score, bx + boxW - 6, y + 1);
+          ctx.fillText(standing(p), bx + boxW - 6, y + 1);
           ctx.textAlign = 'left';
         });
         ctx.globalAlpha = 1;
