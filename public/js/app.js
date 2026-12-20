@@ -622,11 +622,10 @@
       // Fill the whole stage; the 3D camera adapts to its shape.
       for (const c of [$('#canvas'), $('#hud')]) { c.style.width = W + 'px'; c.style.height = H + 'px'; }
     } else {
-      // Classic: keep at least ~520 logical units of track visible, even in portrait.
-      const h = Math.min(H, (W * R2.VIEW_H) / (W < 600 ? 460 : 520));
+      // Classic fills the stage too; the renderer adds sky and ground to fit the shape.
       const c = $('#canvas2d');
       c.style.width = W + 'px';
-      c.style.height = Math.floor(h) + 'px';
+      c.style.height = H + 'px';
     }
     r.resize();
   }

@@ -114,6 +114,29 @@
     }
   }
 
+  // Multiplayer lanes: you run in the front lane, everyone else in a lane stepped back
+  // (up and a little right), each with the same obstacles. Lanes are only visual: every
+  // dino still runs the same course and hitboxes.
+  const LANE_SPREAD = 112; // total rise from the front lane to the back lane
+  function laneLayout(players, extra) {
+    const order = [...players].sort((a, b) => (b.me - a.me) || ((a.slot || 0) - (b.slot || 0)));
+    const n = order.length;
+    // Taller screens have spare sky above the scene: spread the lanes into it.
+    const step = n > 1 ? Math.min(26, (LANE_SPREAD + extra * 0.8) / (n - 1)) : 0;
+    const lanes = order.map((p, i) => ({ p, i, g: GROUND - i * step, dx: Math.round(i * step * 0.35) }));
+    return { lanes, step, top: GROUND - (n - 1) * step };
+  }
+
+  function tag(ctx, text, rightX, y, color, bold) {
+    ctx.font = (bold ? 'bold ' : '600 ') + '9px system-ui, sans-serif';
+    const tw = ctx.measureText(text).width;
+    const w = tw + 8, x = rightX - w;
+    ctx.fillStyle = color; rr(ctx, x, y - 6, w, 12, 6);
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + 4, y + 0.5);
+    ctx.textBaseline = 'alphabetic';
+  }
+
   class Renderer {
     constructor(canvas) {
       this.canvas = canvas;
@@ -126,8 +149,13 @@
       const dpr = Math.min(window.devicePixelRatio || 1, 3);
       this.canvas.width = Math.max(1, Math.round(rect.width * dpr));
       this.canvas.height = Math.max(1, Math.round(rect.height * dpr));
-      this.scale = this.canvas.height / VIEW_H;
+      // Fit at least MIN_W units of track across and VIEW_H units of scene; any spare height
+      // becomes extra sky above and ground below, so the canvas can fill the whole screen.
+      const minW = rect.width < 600 ? 460 : 520;
+      this.scale = Math.min(this.canvas.height / VIEW_H, this.canvas.width / minW);
       this.w = this.canvas.width / this.scale;
+      this.h = this.canvas.height / this.scale;
+      this.oy = Math.max(0, (this.h - VIEW_H) * 0.6);
     }
 
     // view: { world, players:[{id,name,color,y,duck,alive,score,me}], me, countdown, banner, hi }
@@ -135,14 +163,17 @@
       const { ctx } = this;
       const world = view.world;
       const night = world.night;
-      ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
-      const W = this.w;
+      const oy = this.oy || 0;
+      ctx.setTransform(this.scale, 0, 0, this.scale, 0, oy * this.scale);
+      const W = this.w, bottom = (this.h || VIEW_H) - oy;
 
-      const sky = ctx.createLinearGradient(0, 0, 0, GROUND);
+      const sky = ctx.createLinearGradient(0, -oy, 0, GROUND);
       sky.addColorStop(0, mix('#cfe8f3', '#0f1530', night));
       sky.addColorStop(1, mix('#fbf6e9', '#2a2f4f', night));
-      ctx.fillStyle = sky; ctx.fillRect(0, 0, W, VIEW_H);
+      ctx.fillStyle = sky; ctx.fillRect(0, -oy, W, bottom + oy);
 
+      const multi = view.players.filter((p) => !p.gone).length > 1;
+      const sunX = multi ? W - 200 : W - 90;
       if (night > 0.05) {
         ctx.fillStyle = `rgba(255,255,255,${0.85 * night})`;
         const off = world.dist * 0.02;
@@ -151,12 +182,12 @@
           if (sx < W) ctx.fillRect(sx, hash(i * 17) * 120 + 6, 1.5, 1.5);
         }
         ctx.fillStyle = `rgba(245,240,215,${night})`;
-        ctx.beginPath(); ctx.arc(W - 90, 44, 15, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.arc(sunX, 44, 15, 0, 7); ctx.fill();
         ctx.fillStyle = mix('#cfe8f3', '#0f1530', night);
-        ctx.beginPath(); ctx.arc(W - 83, 39, 13, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.arc(sunX + 7, 39, 13, 0, 7); ctx.fill();
       } else {
         ctx.fillStyle = 'rgba(255,214,102,0.9)';
-        ctx.beginPath(); ctx.arc(W - 90, 44, 16, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.arc(sunX, 44, 16, 0, 7); ctx.fill();
       }
 
       // Clouds (parallax)
@@ -168,55 +199,74 @@
         rr(ctx, cx, cy, 58, 14, 7); rr(ctx, cx + 14, cy - 9, 30, 14, 7);
       }
 
+      const L = laneLayout(view.players.filter((p) => !p.gone), oy);
+
       // Distant hills
       ctx.fillStyle = mix('#cfe0c3', '#252a45', night);
       const hOff = world.dist * 0.35;
-      ctx.beginPath(); ctx.moveTo(0, GROUND);
+      ctx.beginPath(); ctx.moveTo(0, L.top);
       for (let x = 0; x <= W + 20; x += 20) {
         const wx = (x + hOff) / 90;
-        ctx.lineTo(x, GROUND - 22 - Math.sin(wx) * 10 - Math.sin(wx * 0.37 + 1) * 12);
+        ctx.lineTo(x, L.top - 22 - Math.sin(wx) * 10 - Math.sin(wx * 0.37 + 1) * 12);
       }
-      ctx.lineTo(W + 20, GROUND); ctx.fill();
+      ctx.lineTo(W + 20, L.top); ctx.fill();
 
-      // Ground
+      // Ground, with a stripe per lane
       const groundCol = mix('#e9dcc0', '#353a5c', night), lineCol = mix('#6b5d4a', '#a9adc9', night);
-      ctx.fillStyle = groundCol; ctx.fillRect(0, GROUND, W, VIEW_H - GROUND);
-      ctx.fillStyle = lineCol; ctx.fillRect(0, GROUND, W, 2);
+      ctx.fillStyle = groundCol; ctx.fillRect(0, L.top, W, bottom - L.top);
+      for (const ln of L.lanes) {
+        if (ln.i % 2 === 1) { ctx.fillStyle = shade(groundCol, night > 0.5 ? 0.06 : -0.035); ctx.fillRect(0, ln.g, W, L.step); }
+      }
+      for (const ln of L.lanes) {
+        ctx.globalAlpha = ln.i === 0 ? 1 : 0.35;
+        ctx.fillStyle = lineCol; ctx.fillRect(0, ln.g, W, ln.i === 0 ? 2 : 1);
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = lineCol;
       const pOff = world.dist;
+      const pebbleDepth = Math.max(30, bottom - GROUND - 14);
       for (let k = Math.floor(pOff / 24); k * 24 - pOff < W; k++) {
         const r = hash(k * 7 + 3);
         if (r < 0.35) continue;
         const px = k * 24 - pOff + r * 18;
-        ctx.fillRect(px, GROUND + 6 + Math.floor(hash(k) * 30), r > 0.85 ? 4 : 2, 1.5);
+        ctx.fillRect(px, GROUND + 6 + Math.floor(hash(k) * pebbleDepth), r > 0.85 ? 4 : 2, 1.5);
       }
 
-      // Obstacles
-      const frame = Math.floor(world.tick / 8);
-      for (const o of world.course.obstacles) {
-        const sx = o.x - world.dist;
-        if (sx > W + 10) break;
-        if (sx + o.w < -10) continue;
-        if (o.type === 'bird') drawBird(ctx, sx, GROUND, o, Math.floor(world.tick / 12), night);
-        else drawCactus(ctx, sx, GROUND, o, night);
-      }
-
-      // Opponents behind, you in front.
+      // Back lane to front: each lane's obstacles, then its dino.
+      const frame = Math.floor(world.tick / 12);
       const runFrame = Math.floor(world.tick / 5);
       const me = view.players.find((p) => p.me);
-      for (const p of view.players) {
-        if (p.me || p.gone) continue;
-        const fade = p.alive ? (me && !me.alive ? 0.8 : 0.5) : Math.max(0, 0.45 - (world.tick - (p.deathTick || 0)) / 90);
-        if (fade <= 0) continue;
-        drawDino(ctx, C.DINO_X, GROUND, p, p.color, runFrame + (p.slot || 0), fade);
-      }
-      if (me) {
-        const meAlpha = me.alive ? 1 : Math.max(0.25, 1 - (world.tick - (me.deathTick || 0)) / 60);
-        drawDino(ctx, C.DINO_X, GROUND, me, me.color, runFrame, meAlpha);
-        if (me.alive && view.countdown > 0) {
-          ctx.fillStyle = me.color; ctx.font = 'bold 11px system-ui, sans-serif'; ctx.textAlign = 'center';
-          ctx.fillText('YOU', C.DINO_X + 24, GROUND - me.y - 62);
-          tri(ctx, C.DINO_X + 19, GROUND - me.y - 57, C.DINO_X + 29, GROUND - me.y - 57, C.DINO_X + 24, GROUND - me.y - 52);
+      const solo = L.lanes.length === 1;
+      const tags = [];
+      for (let k = L.lanes.length - 1; k >= 0; k--) {
+        const { p, g, dx } = L.lanes[k];
+        for (const o of world.course.obstacles) {
+          const sx = o.x - world.dist + dx;
+          if (sx > W + 10) break;
+          if (sx + o.w < -10) continue;
+          if (o.type === 'bird') drawBird(ctx, sx, g, o, frame, night);
+          else drawCactus(ctx, sx, g, o, night);
         }
+        // A crashed dino stays where it fell and drifts away to the left.
+        let x = C.DINO_X + dx, alpha = 1;
+        if (!p.alive) {
+          if (p.deathDist != null) { x -= world.dist - p.deathDist; alpha = solo ? Math.max(0.25, 1 - (world.tick - (p.deathTick || 0)) / 60) : 0.55; }
+          else alpha = Math.max(0, 0.6 - (world.tick - (p.deathTick || 0)) / 90);
+        }
+        if (alpha <= 0 || x < -70) continue;
+        drawDino(ctx, x, g, p, p.color, runFrame + (p.me ? 0 : (p.slot || 0)), alpha);
+        if (!solo) tags.push({ p, x, y: g - p.y - 22, alpha });
+      }
+      // Name tags left of each dino, drawn last so dinos never hide them.
+      for (const t of tags) {
+        ctx.globalAlpha = t.alpha;
+        tag(ctx, t.p.me ? 'You' : (t.p.name.length > 10 ? t.p.name.slice(0, 9) + '…' : t.p.name) + (t.p.alive ? '' : ' ✕'), t.x + 4, t.y, t.p.me ? '#2b2b2b' : t.p.color, t.p.me);
+      }
+      ctx.globalAlpha = 1;
+      if (solo && me && me.alive && view.countdown > 0) {
+        ctx.fillStyle = me.color; ctx.font = 'bold 11px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('YOU', C.DINO_X + 24, GROUND - me.y - 62);
+        tri(ctx, C.DINO_X + 19, GROUND - me.y - 57, C.DINO_X + 29, GROUND - me.y - 57, C.DINO_X + 24, GROUND - me.y - 52);
       }
 
       this.hud(view, night);
@@ -226,6 +276,7 @@
       const { ctx } = this;
       const W = this.w;
       const ink = night > 0.5 ? '#e8e9f3' : '#3b3326';
+      ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0); // HUD sticks to the top of the screen
       ctx.textBaseline = 'top';
 
       // Score
@@ -243,27 +294,32 @@
       // Live standings
       if (view.players.length > 1) {
         const list = [...view.players].filter((p) => !p.gone).sort((a, b) => (b.alive - a.alive) || (b.score - a.score));
-        const rowH = 14, boxW = 132, boxH = 8 + list.length * rowH;
-        ctx.fillStyle = night > 0.5 ? 'rgba(10,12,30,0.45)' : 'rgba(255,255,255,0.6)';
-        rr(ctx, 8, 8, boxW, boxH, 6);
+        const rowH = 13, boxW = 138, boxH = 6 + list.length * rowH;
+        const bx = W - boxW - 8, by = 30;
+        ctx.fillStyle = night > 0.5 ? 'rgba(10,12,30,0.5)' : 'rgba(255,255,255,0.7)';
+        rr(ctx, bx, by, boxW, boxH, 6);
         ctx.textAlign = 'left';
         ctx.font = '11px system-ui, sans-serif';
         list.forEach((p, i) => {
-          const y = 12 + i * rowH;
+          const y = by + 4 + i * rowH;
           ctx.globalAlpha = p.alive ? 1 : 0.45;
-          ctx.fillStyle = p.color; rr(ctx, 14, y + 2, 9, 9, 2);
           ctx.fillStyle = ink;
-          ctx.font = (p.me ? 'bold ' : '') + '11px system-ui, sans-serif';
-          let name = p.name; if (name.length > 12) name = name.slice(0, 11) + '…';
-          ctx.fillText(name, 28, y);
+          ctx.font = 'bold 10px system-ui, sans-serif';
+          ctx.fillText(String(i + 1), bx + 6, y + 1);
+          ctx.fillStyle = p.color; rr(ctx, bx + 22, y + 2, 8, 8, 2);
+          ctx.fillStyle = ink;
+          ctx.font = (p.me ? 'bold ' : '') + '10px system-ui, sans-serif';
+          let name = p.me ? 'You' : p.name; if (name.length > 12) name = name.slice(0, 11) + '…';
+          ctx.fillText(name, bx + 35, y + 1);
           ctx.textAlign = 'right';
-          ctx.fillText(p.alive ? String(p.score) : '✕ ' + p.score, 8 + boxW - 6, y);
+          ctx.fillText(p.alive ? String(p.score) : '✕ ' + p.score, bx + boxW - 6, y + 1);
           ctx.textAlign = 'left';
         });
         ctx.globalAlpha = 1;
       }
 
-      // Countdown / banners
+      // Countdown / banners sit in the scene's sky.
+      ctx.setTransform(this.scale, 0, 0, this.scale, 0, (this.oy || 0) * this.scale);
       ctx.textAlign = 'center';
       if (view.countdown > 0) {
         const n = Math.ceil(view.countdown / 1000);
