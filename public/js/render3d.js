@@ -380,6 +380,104 @@ function avatarMaterial(avatar, src) {
   return m;
 }
 
+// ---------------------------------------------------------------- ducking pose
+// Six of the models share one rig but have no duck animation, so ducking is a pose laid
+// over the run cycle: the body drops, each leg re-bends (two-bone IK) to keep its foot on
+// the ground, the torso tips forward with the neck stretched low and the head up to look
+// ahead, and the tail streams out straight behind. Amount k blends it in and out.
+const _v1 = new T.Vector3(), _v2 = new T.Vector3(), _v3 = new T.Vector3(), _q1 = new T.Quaternion(), _q2 = new T.Quaternion();
+function rotateWorld(bone, axisW, angle) {
+  if (!angle) return;
+  bone.parent.getWorldQuaternion(_q2);
+  _q1.setFromAxisAngle(axisW, angle);
+  // local' = P⁻¹ · R · P · local  (R applied in world space)
+  bone.quaternion.premultiply(_q2.clone().invert().multiply(_q1).multiply(_q2));
+  bone.updateMatrixWorld(true);
+}
+function aimWorld(bone, endW, targetW) {
+  // Turn bone so the point endW (moving with it) swings toward targetW.
+  bone.getWorldPosition(_v3);
+  const a = _v1.copy(endW).sub(_v3), b = _v2.copy(targetW).sub(_v3);
+  if (a.lengthSq() < 1e-8 || b.lengthSq() < 1e-8) return;
+  _q1.setFromUnitVectors(a.normalize(), b.normalize());
+  bone.parent.getWorldQuaternion(_q2);
+  bone.quaternion.premultiply(_q2.clone().invert().multiply(_q1).multiply(_q2));
+  bone.updateMatrixWorld(true);
+}
+// Per model: drop (fraction of standing height), lean/neck/head/tail (radians). Tuned by eye.
+const DUCK_POSE = {
+  trex: { drop: 0.2, lean: 0.32, neck: 0.1, head: 0.42, tail: 0.04 },
+  raptor: { drop: 0.22, lean: 0.32, neck: 0.1, head: 0.42, tail: 0.04 },
+  parasaurolophus: { drop: 0.24, lean: 0.28, neck: 0.1, head: 0.35, tail: 0.04 },
+  triceratops: { drop: 0.22, lean: 0.04, neck: 0.06, head: 0.15, tail: 0.02 },
+  stegosaurus: { drop: 0.08, lean: 0.03, neck: 0.04, head: 0.12, tail: 0.02 },
+  apatosaurus: { drop: 0.2, lean: 0, neck: 0.12, head: 0.1, tail: 0 },
+  default: { drop: 0.22, lean: 0.1, neck: 0.08, head: 0.15, tail: 0.02 },
+};
+class DuckRig {
+  static make(inner, model) {
+    const bones = {};
+    inner.traverse((o) => { if (o.isBone) bones[o.name] = o; });
+    const need = ['Body', 'Hips', 'Neck', 'Head', 'Tail1'];
+    if (!need.every((n) => bones[n])) return null;
+    return new DuckRig(inner, bones, model);
+  }
+  constructor(inner, b, model) {
+    this.inner = inner;
+    this.b = b;
+    this.tune = DUCK_POSE[model] || DUCK_POSE.default;
+    inner.updateMatrixWorld(true);
+    // Every bone the pose touches is reset to its bind pose before the mixer runs, so
+    // offsets on bones a clip doesn't key never pile up frame after frame.
+    this.touched = Object.values(b).map((o) => ({ o, p: o.position.clone(), q: o.quaternion.clone() }));
+    // Legs whose foot is a free IK target (parented outside the leg): keep those planted.
+    this.legs = [];
+    for (const side of ['Back', 'Front']) for (const lr of ['L', 'R']) {
+      const up = b[`${side}UpLeg${lr}`], low = b[`${side}LowLeg${lr}`], foot = b[`${side}Foot${lr}`];
+      if (!up || !low || !foot) continue;
+      let p = foot.parent, inLeg = false;
+      while (p) { if (p === low || p === up) inLeg = true; p = p.parent; }
+      if (inLeg) continue;
+      this.legs.push({ up, low, foot, ankle: low.worldToLocal(foot.getWorldPosition(new T.Vector3())) });
+    }
+    const rootBone = b.Body.parent;
+    this.dropped = rootBone && rootBone.isBone
+      ? rootBone.children.filter((c) => c.isBone && !/Foot|Pole/.test(c.name))
+      : [b.Body];
+  }
+  reset() { for (const t of this.touched) { t.o.position.copy(t.p); t.o.quaternion.copy(t.q); } }
+  // k: how far into the duck (0..1); height: the dino's standing height in world units.
+  apply(k, height) {
+    if (k < 0.002) return;
+    const t = this.tune, b = this.b, inner = this.inner;
+    inner.updateMatrixWorld(true);
+    const side = new T.Vector3(1, 0, 0).applyQuaternion(inner.getWorldQuaternion(new T.Quaternion())).normalize();
+    // Where the run cycle puts each ankle this frame (before the body drops): keep it there.
+    const feet = this.legs.map((l) => l.low.localToWorld(l.ankle.clone()));
+    // Drop the body, and any other chain hanging off the root (some tails do), but not the feet.
+    const drop = height * t.drop * k;
+    for (const bone of this.dropped) {
+      const wp = bone.getWorldPosition(new T.Vector3());
+      wp.y -= drop;
+      bone.position.copy(bone.parent.worldToLocal(wp));
+      bone.updateMatrixWorld(true);
+    }
+    // Lean in: nose down at the hips, neck stretched forward, head tipped back up to see.
+    const lean = t.lean * k;
+    rotateWorld(b.Hips, side, lean);
+    rotateWorld(b.Neck, side, t.neck * k);
+    rotateWorld(b.Head, side, -(lean + t.neck * k + t.head * k));
+    rotateWorld(b.Tail1, side, -t.tail * k);
+    // Re-bend each leg so its ankle stays where the run cycle put it: knees bend, feet stride.
+    this.legs.forEach((l, i) => {
+      for (let it = 0; it < 4; it++) {
+        aimWorld(l.low, l.low.localToWorld(_v3.copy(l.ankle)).clone(), feet[i]);
+        aimWorld(l.up, l.low.localToWorld(_v3.copy(l.ankle)).clone(), feet[i]);
+      }
+    });
+  }
+}
+
 class DinoActor {
   constructor(avatarId) {
     this.avatar = C.avatarOf(avatarId);
@@ -406,6 +504,8 @@ class DinoActor {
     this.body.add(inner);
     this.mixer = new T.AnimationMixer(inner);
     for (const [k, clip] of Object.entries(model.clips)) if (clip) this.actions[k] = this.mixer.clipAction(clip);
+    this.rig = this.actions.duck ? null : DuckRig.make(inner, this.avatar.model);
+    this.duckK = 0;
   }
 
   play(name, { once = false, fade = 0.12, speed = 1 } = {}) {
@@ -438,11 +538,15 @@ class DinoActor {
       } else this.play(want, { fade: want === 'run' ? 0.15 : 0.1 });
     }
     if (this.current && want === 'run') this.current.timeScale = 1.1 + ((ctx.speed - C.SPEED_START) / (C.SPEED_MAX - C.SPEED_START)) * 0.9;
-    // Models without a duck animation squash down and lean in instead.
-    const squash = p.alive && p.duck && !airborne && !this.actions.duck;
+    // Models without a duck animation crouch with the rig pose (or, with no rig, squash).
+    const ducking = p.alive && p.duck && !airborne && !this.actions.duck;
+    this.duckK = damp(this.duckK, ducking ? 1 : 0, 28, ctx.dt);
+    const squash = ducking && !this.rig;
     this.body.scale.y = damp(this.body.scale.y, squash ? 0.58 : 1, 30, ctx.dt);
     this.body.scale.x = damp(this.body.scale.x, squash ? 1.12 : 1, 30, ctx.dt);
+    if (this.rig) this.rig.reset();
     if (this.mixer) this.mixer.update(ctx.dt);
+    if (this.rig) this.rig.apply(this.duckK, this.height);
   }
 
   dispose() { if (this.mixer) this.mixer.stopAllAction(); }
