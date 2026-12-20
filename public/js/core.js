@@ -54,13 +54,13 @@
   const STAND_BOXES = [{ x: 10, y: 0, w: 22, h: 32 }, { x: 22, y: 30, w: 20, h: 15 }];
   const DUCK_BOXES = [{ x: 2, y: 0, w: 38, h: 20 }, { x: 36, y: 10, w: 18, h: 14 }];
   const BIRD_LEVELS = [8, 30, 58]; // low: jump it · mid: duck (or jump) · high: just keep running
-  // Birds (dragons) fly toward the pack at this fraction of the ground speed. A bird's `x` is
-  // where it meets a dino running at world.dist; before that it's further ahead, after it
-  // further behind. Its position depends only on world.dist, so everybody sees the same bird.
+  // Birds (dragons) fly at the dinos at this fraction of the running speed. A bird's `x` is
+  // where it meets a dino; before that it's further ahead, after it further behind. Where it
+  // is depends on the distance of the dino looking at it (distOf), so a boosted dino still
+  // meets every bird exactly where the course put it, never on top of a cactus.
   const BIRD_FLY = 0.3;
-  const BASE_X = DINO_X; // world.dist + BASE_X is the un-boosted dino's left edge
   function obstacleX(o, dist) {
-    return o.type === 'bird' ? o.x + BIRD_FLY * (o.x - (dist + BASE_X)) : o.x;
+    return o.type === 'bird' ? o.x + BIRD_FLY * (o.x - (dist + DINO_X)) : o.x;
   }
 
   function mulberry32(a) {
@@ -174,7 +174,7 @@
     for (const o of world.course.obstacles) {
       // A bird is never behind its base x while still ahead of the pack, so x orders the scan.
       if (o.x > wx + 60) break;
-      const ox = obstacleX(o, world.dist);
+      const ox = obstacleX(o, wx - DINO_X);
       if (ox + o.w < wx || ox > wx + 60) continue;
       for (const b of boxes) if (hit(b, wx, d.y, o, ox)) return true;
     }
@@ -241,13 +241,10 @@
     act(d, world) {
       const wx = distOf(d, world) + DINO_X;
       let o = null;
-      // The nearest one still ahead. A boosted dino can meet a bird past its base x, so take the
-      // smallest current x rather than the first in course order.
-      let ox = Infinity;
+      let ox = 0;
       for (const ob of world.course.obstacles) {
-        if (ob.x > ox) break;
-        const x = obstacleX(ob, world.dist);
-        if (x + ob.w > wx && x < ox) { o = ob; ox = x; }
+        ox = obstacleX(ob, wx - DINO_X);
+        if (ox + ob.w > wx) { o = ob; break; }
       }
       if (!o) return {};
       if (o.id !== this.target) {
@@ -259,7 +256,7 @@
       }
       const rel = ox - wx;
       // Closing speed: a bird flies at the pack while the dino runs at it.
-      const sp = speedOf(d, world) + (o.type === 'bird' ? BIRD_FLY * world.speed : 0);
+      const sp = speedOf(d, world) * (o.type === 'bird' ? 1 + BIRD_FLY : 1);
       if (o.type === 'bird' && o.lvl === 2) return {};
       if (o.type === 'bird' && o.lvl === 1) {
         return { duck: !this.fumble && rel < sp * (0.28 + this.offset) };

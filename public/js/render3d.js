@@ -4,8 +4,8 @@
 // follows your dino, so the perspective shifts as it runs, jumps and ducks.
 //
 // Obstacles are shared by the whole pack: a cactus is one saguaro asleep across every
-// lane (with an arm in each lane to jump over), and a bird is one giant dragon spanning
-// the whole track at that height, flying at the pack.
+// lane (with an arm in each lane to jump over), and a bird is one giant dragon flying
+// head-first at the pack, its wings spread across every lane at that height.
 import * as T from '/vendor/three-bundle.js';
 
 const C = window.DinoCore;
@@ -49,6 +49,9 @@ const MAT = {
   dragonBelly: std('#f0c36a', { roughness: 0.6 }),
   dragonHorn: std('#f6ead0', { roughness: 0.4 }),
   wing: std('#8e2520', { roughness: 0.7, side: T.DoubleSide }),
+  // Fire breath: unlit, see-through puffs; hotter (yellow) near the mouth, smoky red at the tip.
+  fire: [['#fff3a0', 0.95], ['#ffb02e', 0.85], ['#ff5a1f', 0.7], ['#c8321a', 0.45]].map(([c, o]) =>
+    new T.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false })),
   dragonEye: new T.MeshStandardMaterial({ color: '#ffd23f', emissive: '#ffb000', emissiveIntensity: 0.9, roughness: 0.2 }),
   eye: std('#151515', { roughness: 0.2 }),
   rock: std('#c4774f', { flatShading: true, roughness: 0.95 }),
@@ -175,13 +178,16 @@ function makeSleepingCactus(o, lanes, gap) {
   return shadowed(g);
 }
 
-// A "bird" obstacle: one giant dragon flying across the whole track at the obstacle's
-// height. Its body fills the hitbox; everybody jumps or ducks the same dragon.
-function wingGeo(side) {
-  const v = [
-    [0, 0, 10], [0, 0, -30], [side * 40, 8, 4], [side * 84, 4, -8], [side * 64, 0, -42], [side * 34, 0, -50],
-  ];
-  const tris = [[0, 2, 1], [2, 5, 1], [2, 4, 5], [2, 3, 4]];
+// A "bird" obstacle: one giant dragon flying head-first at the pack along the track, at the
+// obstacle's height. Its body fills the hitbox and its wings spread across every lane, so
+// everybody jumps or ducks the same dragon.
+function wingPiece(len, side, inner) {
+  // Chord runs along x (leading edge toward -x, the way it flies), span along z.
+  const z = (t) => side * len * t;
+  const v = inner
+    ? [[2, 0, 0], [40, 0, 0], [6, 1.5, z(1)], [36, 0, z(1)], [44, 0, z(0.55)]]
+    : [[6, 0, 0], [36, 0, 0], [22, 2, z(1)], [34, 0, z(0.6)], [30, 0, z(0.3)]];
+  const tris = inner ? [[0, 2, 1], [1, 2, 4], [2, 3, 4]] : [[0, 2, 4], [4, 2, 3], [0, 4, 1]];
   const pos = new Float32Array(tris.length * 9);
   tris.forEach((t, i) => t.forEach((k, j) => pos.set(v[k], i * 9 + j * 3)));
   const g = new T.BufferGeometry();
@@ -203,40 +209,40 @@ function bone(a, b, r) {
 function makeDragon(o, lanes, gap) {
   const g = new T.Group();
   const trackSpan = (lanes - 1) * gap + 40;
-  const span = Math.max(trackSpan + 40, 180);
   const zc = -(lanes - 1) * gap / 2;
-  const front = zc + trackSpan / 2 + 16; // the head pokes out past the front lane
-  const cx = o.w / 2, cy = o.h / 2;
+  const half = Math.max(trackSpan / 2 + 14, 72); // each wing reaches past the outer lane
+  const cy = o.h / 2 - 1;
+  // Body: head at the front (-x), tapering to a short tail behind.
   const segs = [];
-  const N = 20;
+  const N = 14, x0 = 12, len = o.w + 34;
   for (let i = 0; i < N; i++) {
     const t = i / (N - 1);
-    const r = 12 * (1 - 0.8 * Math.pow(t, 1.2)) + 0.8;
+    const r = 10 * (1 - 0.82 * Math.pow(t, 1.1)) + 0.8;
     const seg = new T.Group();
-    seg.position.set(cx, cy, front - 12 - t * (span - 12));
+    seg.position.set(x0 + t * len, cy, zc);
     const body = mesh(new T.SphereGeometry(r, 16, 12), MAT.dragon);
-    body.scale.set(1.4, 0.95, 1.3);
+    body.scale.set(1.3, 0.95, 1.2);
     const belly = mesh(new T.SphereGeometry(r * 0.8, 14, 10), MAT.dragonBelly, 0, -r * 0.32, 0);
-    belly.scale.set(1.25, 0.7, 1.3);
+    belly.scale.set(1.3, 0.7, 1.15);
     seg.add(body, belly);
     if (i % 2 === 0 && i < N - 1) {
       const spike = mesh(new T.ConeGeometry(r * 0.32, r * 0.95, 6), MAT.dragonHorn, 0, r * 0.95 + r * 0.3, 0);
-      spike.rotation.x = -0.35;
+      spike.rotation.z = -0.35; // swept back
       seg.add(spike);
     }
     segs.push({ seg, t });
     g.add(seg);
   }
-  // Tail spade
-  const spade = mesh(new T.ConeGeometry(6, 14, 4), MAT.dragonDark, 0, 0, -6);
-  spade.rotation.x = -Math.PI / 2;
-  spade.scale.set(1.6, 0.35, 1);
+  const spade = mesh(new T.ConeGeometry(6, 14, 4), MAT.dragonDark, 6, 0, 0);
+  spade.rotation.z = -Math.PI / 2;
+  spade.scale.set(1, 0.35, 1.6);
   segs[N - 1].seg.add(spade);
-  // Head, facing out of the track toward the camera
+  // Head: built facing +z, then turned to face -x, straight at the dinos.
   const head = new T.Group();
-  head.position.set(cx, cy + 6, front + 4);
+  head.position.set(x0 - 8, cy + 4, zc);
+  head.rotation.y = -Math.PI / 2;
   const skull = mesh(new T.SphereGeometry(11, 18, 14), MAT.dragon);
-  skull.scale.set(1.25, 1, 1.15);
+  skull.scale.set(1.15, 1, 1.15);
   const snout = mesh(new T.CapsuleGeometry(6.5, 10, 6, 14), MAT.dragon, 0, -2, 12);
   snout.rotation.x = Math.PI / 2;
   snout.scale.set(1.2, 1, 0.9);
@@ -254,39 +260,83 @@ function makeDragon(o, lanes, gap) {
     head.add(eye, pupil, horn, nostril, fang);
   }
   g.add(head);
-  // Wings, hinged on the shoulders
+  // Wings across the lanes: an inner panel on the shoulder, an outer one hinged at its tip.
   const wings = [];
+  const innerLen = half * 0.5, outerLen = half * 0.5;
   for (const side of [-1, 1]) {
-    const pivot = new T.Group();
-    pivot.position.set(cx + side * 13, cy + 7, front - Math.min(span * 0.3, 60));
-    const { g: wg, v } = wingGeo(side);
-    pivot.add(new T.Mesh(wg, MAT.wing));
-    pivot.add(bone(v[0], v[2], 2.2), bone(v[2], v[3], 1.6), bone(v[2], v[4], 1.2), bone(v[2], v[5], 1.2));
-    pivot.userData.side = side;
-    wings.push(pivot);
-    g.add(pivot);
+    const inner = new T.Group();
+    inner.position.set(0, cy + 2, zc + side * 6);
+    const iw = wingPiece(innerLen, side, true);
+    inner.add(new T.Mesh(iw.g, MAT.wing), bone(iw.v[0], iw.v[2], 2.4));
+    const outer = new T.Group();
+    outer.position.set(0, iw.v[2][1], side * innerLen);
+    const ow = wingPiece(outerLen, side, false);
+    outer.add(new T.Mesh(ow.g, MAT.wing), bone(ow.v[0], ow.v[2], 1.8), bone(ow.v[0], ow.v[3], 1.2), bone(ow.v[0], ow.v[4], 1.2));
+    inner.add(outer);
+    inner.userData = { side, outer };
+    wings.push(inner);
+    g.add(inner);
   }
-  // Tucked legs
-  for (const t of [0.12, 0.45]) {
+  // Legs tucked back under the belly
+  for (const x of [18, 32]) {
     for (const side of [-1, 1]) {
-      const leg = mesh(new T.CapsuleGeometry(2.6, 7, 4, 8), MAT.dragonDark, cx + side * 9, cy - 9, front - 12 - t * (span - 12));
-      leg.rotation.x = 0.9;
+      const leg = mesh(new T.CapsuleGeometry(2.6, 7, 4, 8), MAT.dragonDark, x, cy - 8, zc + side * 7);
+      leg.rotation.z = -1.1;
       g.add(leg);
     }
   }
-  g.userData.dragon = { segs, wings, head, cy, front };
-  return shadowed(g);
+  // Fire breath out of the mouth, toward the dinos. Added after shadowed() so it casts none.
+  const fire = new T.Group();
+  fire.position.set(x0 - 34, cy + 1, zc);
+  const puffGeo = new T.IcosahedronGeometry(6.5, 1);
+  const puffs = [];
+  for (let i = 0; i < FIRE_PUFFS; i++) {
+    const m = new T.Mesh(puffGeo, MAT.fire[0]);
+    m.userData.k = i / FIRE_PUFFS;
+    m.userData.wob = hash(o.id * 31 + i) * 6.28;
+    puffs.push(m);
+    fire.add(m);
+  }
+  g.userData.dragon = { segs, wings, head, jaw, cy, fire, puffs };
+  const out = shadowed(g);
+  g.add(fire);
+  return out;
 }
 
-function animateDragon(d, now, id) {
+const FIRE_PUFFS = 26;
+const FIRE_LEN = 110;
+
+// sx: the dragon's x relative to your dino's distance. Breath comes in bursts and dies down
+// as it closes in, so the (harmless) flames never wash over a dino.
+function animateDragon(d, now, id, sx) {
   const ph = now / 1000 + id * 0.37;
-  for (const { seg, t } of d.segs) {
-    seg.position.y = d.cy + Math.sin(ph * 4 - t * 7) * (1 + t * 6);
+  const cyc = (ph * 0.55 + hash(id) ) % 1;
+  let breath = cyc < 0.5 ? Math.sin(Math.PI * cyc / 0.5) : 0;
+  breath = Math.min(1, breath * 1.6) * Math.max(0, Math.min(1, (sx - 340) / 160));
+  d.jaw.rotation.x = Math.PI / 2 + 0.15 + breath * 0.45;
+  d.fire.visible = breath > 0.02;
+  if (d.fire.visible) {
+    for (const m of d.puffs) {
+      const t = (m.userData.k + now / 380) % 1; // each puff streams out from the mouth
+      if (t > breath) { m.visible = false; continue; }
+      m.visible = true;
+      const w = m.userData.wob + now / 90;
+      m.position.set(-t * FIRE_LEN, Math.sin(w) * t * 9 + t * t * 14, Math.cos(w * 1.3) * t * 11);
+      m.scale.setScalar((0.45 + t * 1.9) * (0.8 + 0.2 * Math.sin(w * 2)));
+      m.rotation.set(w, w * 0.7, 0);
+      m.material = MAT.fire[Math.min(3, Math.floor(t * 4))];
+    }
   }
-  d.head.position.y = d.cy + 6 + Math.sin(ph * 4) * 1.2;
-  d.head.rotation.y = -0.55 + Math.sin(ph * 1.3) * 0.08; // eyes on the dinos it's flying at
-  const flap = Math.sin(ph * 5.2);
-  for (const w of d.wings) w.rotation.z = w.userData.side * (0.35 + flap * 0.6);
+  for (const { seg, t } of d.segs) {
+    seg.position.y = d.cy + Math.sin(ph * 4 - t * 5) * t * 4; // the tail swishes, the chest stays in the hitbox
+  }
+  d.head.position.y = d.cy + 4 + Math.sin(ph * 4 + 0.6) * 1.2;
+  // Shallow wingbeats, so the wings stay near the hitbox height in every lane.
+  const flap = Math.sin(ph * 5.2), tip = Math.sin(ph * 5.2 - 0.8);
+  for (const w of d.wings) {
+    w.rotation.x = -w.userData.side * flap * 0.1;
+    w.userData.outer.rotation.x = -w.userData.side * tip * 0.16;
+  }
 }
 
 // Background scenery: smooth low-poly rocks, a few upright cacti and puffy clouds.
@@ -803,7 +853,7 @@ class Renderer {
     this.zzz = [];
     for (const o of world.course.obstacles) {
       if (o.x - W > 1600) break; // a dragon ahead is never left of its base x
-      const sx = C.obstacleX(o, world.dist) - W;
+      const sx = C.obstacleX(o, W) - W; // one dragon for every lane: it flies at your dino
       if (sx > 1600 || sx + o.w < -500) continue;
       seen.add(o.id);
       let m = this.obs.get(o.id);
@@ -814,7 +864,7 @@ class Renderer {
       }
       m.position.x = sx;
       m.position.y = o.type === 'bird' ? o.y : 0;
-      if (m.userData.dragon) animateDragon(m.userData.dragon, now, o.id);
+      if (m.userData.dragon) animateDragon(m.userData.dragon, now, o.id, sx);
       else if (sx > -60 && sx < 1100) this.zzz.push({ x: sx + o.w / 2, y: (o.large ? 24 : 16) * 1.9, z: m.userData.faceZ, id: o.id });
     }
     for (const [id, m] of this.obs) if (!seen.has(id)) { this.scene.remove(m); disposeTree(m); this.obs.delete(id); }

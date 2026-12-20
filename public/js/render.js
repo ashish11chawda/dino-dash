@@ -79,7 +79,8 @@
     ctx.fillStyle = '#1b1b1b'; ctx.beginPath(); ctx.arc(x + 1, y, 1.7, 0, 7); ctx.fill();
   }
 
-  function drawBird(ctx, sx, groundY, o, frame, night) {
+  // breath: 0..1, how far its (harmless) fire reaches; 0 when it's close to the dinos.
+  function drawBird(ctx, sx, groundY, o, frame, night, breath = 0) {
     const body = mix('#6d5a7b', '#b7a6c9', night), wing = shade(body, -0.2);
     ctx.save();
     // Mirrored, so it faces left: it's flying at the dinos.
@@ -94,6 +95,12 @@
     tri(ctx, 30, 6, 24, 1, 33, 5);
     ctx.fillStyle = '#e8a33d'; tri(ctx, 37, 8, 46, 11, 37, 13);
     ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(34, 9, 1.6, 0, 7); ctx.fill();
+    if (breath > 0.05) {
+      const L = 34 * breath, flick = (frame % 2) * 2;
+      ctx.fillStyle = '#ff5a1f'; tri(ctx, 45, 7 - flick, 45 + L, 10.5, 45, 14 + flick);
+      ctx.fillStyle = '#ffb02e'; tri(ctx, 45, 8.5, 45 + L * 0.7, 10.5 + flick * 0.5, 45, 12.5);
+      ctx.fillStyle = '#fff3a0'; tri(ctx, 45, 9.5, 45 + L * 0.35, 10.5, 45, 11.5);
+    }
     ctx.restore();
   }
 
@@ -267,12 +274,19 @@
       const tags = [];
       for (let k = L.lanes.length - 1; k >= 0; k--) {
         const { p, g, dx } = L.lanes[k];
+        // Birds fly at each lane's dino, so they're placed by that dino's own distance.
+        const laneDist = p.alive ? world.dist + (p.ahead || 0) : D;
         for (const o of world.course.obstacles) {
           if (o.x - D + dx > W + 10) break; // a bird ahead is never left of its base x
-          const sx = C.obstacleX(o, world.dist) - D + dx;
+          const sx = C.obstacleX(o, laneDist) - D + dx;
           if (sx > W + 10) continue;
           if (sx + o.w < -10) continue;
-          if (o.type === 'bird') drawBird(ctx, sx, g, o, frame, night);
+          if (o.type === 'bird') {
+            // Fire comes in bursts and dies down as it nears this lane's dino.
+            const cyc = (world.tick / 100 + hash(o.id)) % 1;
+            const near = Math.max(0, Math.min(1, (sx - (C.DINO_X + dx + (laneDist - D)) - 220) / 120));
+            drawBird(ctx, sx, g, o, frame, night, cyc < 0.5 ? Math.min(1, Math.sin(Math.PI * cyc / 0.5) * 1.6) * near : 0);
+          }
           else drawCactus(ctx, sx, g, o, night);
         }
         // Each dino sits at its own distance; a crashed one stays where it fell and drifts left.
