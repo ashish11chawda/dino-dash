@@ -3,9 +3,9 @@
 // x runs along the track, y is up, and each racer gets their own lane in z. The camera
 // follows your dino, so the perspective shifts as it runs, jumps and ducks.
 //
-// Obstacles are shared by the whole pack: a cactus is one sleeping cactus lying across
-// every lane (with a raised arm in each lane to jump over), and a bird is a pair of
-// birds carrying a sleeping cactus across the track at that height.
+// Obstacles are shared by the whole pack: a cactus is one saguaro asleep across every
+// lane (with an arm in each lane to jump over), and a bird is one giant dragon flying
+// across the whole track at that height.
 import * as T from '/vendor/three-bundle.js';
 
 const C = window.DinoCore;
@@ -34,18 +34,23 @@ function makeRenderer(canvas, alpha = false) {
 // ---------------------------------------------------------------- materials & geometry
 const std = (hex, o = {}) => new T.MeshStandardMaterial({ color: hex, roughness: 0.75, metalness: 0, ...o });
 const MAT = {
-  cactus: std('#3f9e4d', { roughness: 0.6 }),
-  cactusDark: std('#2e7a3b', { roughness: 0.6 }),
-  spine: std('#f3ecd2', { roughness: 0.5 }),
+  cactus: std('#3f9e4d', { roughness: 0.55 }),
+  cactusTip: std('#5cbf62', { roughness: 0.55 }),
+  spine: std('#f6efd6', { roughness: 0.5 }),
   flower: std('#f27ca3', { roughness: 0.5 }),
   face: std('#173d1e', { roughness: 0.4 }),
   blush: std('#f59aa8', { roughness: 0.6 }),
-  bird: std('#7c6a8f'),
-  birdWing: std('#5f4f72'),
-  belly: std('#c9b8dc'),
-  beak: std('#e8a33d', { roughness: 0.5 }),
+  cap: std('#3f6fd8', { roughness: 0.7 }),
+  capTrim: std('#fff8ec', { roughness: 0.9 }),
+  pillow: std('#f4f1ff', { roughness: 0.95 }),
+  dirt: std('#9c6b3f', { flatShading: true, roughness: 1 }),
+  dragon: std('#b8322b', { roughness: 0.5 }),
+  dragonDark: std('#7d1f1b', { roughness: 0.55 }),
+  dragonBelly: std('#f0c36a', { roughness: 0.6 }),
+  dragonHorn: std('#f6ead0', { roughness: 0.4 }),
+  wing: std('#8e2520', { roughness: 0.7, side: T.DoubleSide }),
+  dragonEye: new T.MeshStandardMaterial({ color: '#ffd23f', emissive: '#ffb000', emissiveIntensity: 0.9, roughness: 0.2 }),
   eye: std('#151515', { roughness: 0.2 }),
-  rope: std('#9a7a4f'),
   rock: std('#c4774f', { flatShading: true, roughness: 0.95 }),
   rock2: std('#a95f3d', { flatShading: true, roughness: 0.95 }),
   pebble: std('#a8875a', { flatShading: true, roughness: 1 }),
@@ -55,135 +60,232 @@ const MAT = {
 
 const shadowed = (o) => { o.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); return o; };
 const mesh = (geo, mat, x = 0, y = 0, z = 0) => { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); return m; };
+// Obstacles build their own geometry; free it when they scroll away (materials are shared).
+const disposeTree = (o) => o.traverse((m) => { if (m.geometry) m.geometry.dispose(); });
 
-// A capsule lying along z (the track's width).
-function logGeo(radius, length) {
-  const g = new T.CapsuleGeometry(radius, Math.max(0.1, length - radius * 2), 6, 16);
-  g.rotateX(Math.PI / 2);
+// Saguaro pleats: pinch a round profile into ribs.
+function ribbed(g, ribs = 11, depth = 0.17) {
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), z = p.getZ(i);
+    const k = 1 - depth * (0.5 - 0.5 * Math.cos(ribs * Math.atan2(z, x)));
+    p.setX(i, x * k);
+    p.setZ(i, z * k);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+// An open ribbed tube along +y, centred on the origin, and a ribbed dome cap pointing +y.
+const tube = (r, len) => ribbed(new T.CylinderGeometry(r, r, len, 22, Math.max(2, Math.round(len / 10)), true));
+const dome = (r, squash = 0.8) => ribbed(new T.SphereGeometry(r, 22, 8, 0, Math.PI * 2, 0, Math.PI / 2)).scale(1, squash, 1);
+// Point a +y-built part along +z (d = 1) or -z (d = -1).
+const alongZ = (g, d = 1) => g.rotateX(d * Math.PI / 2);
+
+// Rows of tiny spines along the pleat ridges of a tube lying along z.
+function spinesAlongZ(r, z0, z1, cx, cy, seed) {
+  const parts = [];
+  for (let z = z0 + 3; z < z1 - 2; z += 7) {
+    for (let k = 0; k < 11; k++) {
+      const a = (k / 11) * Math.PI * 2;
+      if (Math.sin(a) < -0.3 || hash(seed + k * 7 + Math.round(z)) < 0.45) continue; // not underneath
+      const g = new T.ConeGeometry(0.45, 2.6, 3);
+      g.rotateZ(a - Math.PI / 2);
+      g.translate(cx + Math.cos(a) * (r + 0.6), cy + Math.sin(a) * (r + 0.6), z);
+      parts.push(g);
+    }
+  }
+  if (!parts.length) return null;
+  const g = T.mergeGeometries(parts);
+  for (const p of parts) p.dispose();
   return g;
 }
 
-// Little spines scattered over a log, merged into one mesh.
-function spinesGeo(radius, length, sx, sy, seed) {
-  const parts = [];
-  const n = Math.round(length / 9);
-  for (let i = 0; i < n; i++) {
-    const a = hash(seed + i * 7) * Math.PI * 1.1 - 0.05; // mostly on the top half
-    const z = -length / 2 + radius + hash(seed + i * 13) * (length - radius * 2);
-    const g = new T.ConeGeometry(0.7, 3.2, 4);
-    const nx = Math.cos(a), ny = Math.sin(a);
-    g.rotateZ(Math.atan2(ny, nx) - Math.PI / 2);
-    g.translate(nx * radius * sx, ny * radius * sy, z);
-    parts.push(g);
-  }
-  return parts.length ? T.mergeGeometries(parts) : null;
-}
-
-// The sleeping cactus face: closed eyes and rosy cheeks on the front end of a log.
-function sleepyFace(radius, sx, sy, frontZ) {
+// The sleeping face: shut eyes, rosy cheeks and a little open "o" of a snore.
+function sleepyFace(r) {
   const g = new T.Group();
   for (const side of [-1, 1]) {
-    const lid = new T.Mesh(new T.TorusGeometry(radius * 0.18, radius * 0.045, 4, 10, Math.PI), MAT.face);
+    const lid = mesh(new T.TorusGeometry(r * 0.17, r * 0.045, 5, 12, Math.PI), MAT.face, side * r * 0.34, r * 0.12, 0);
     lid.rotation.z = Math.PI; // a "u" curve: eyes shut
-    lid.position.set(side * radius * 0.32 * sx, radius * 0.2 * sy, frontZ);
-    const cheek = new T.Mesh(new T.CircleGeometry(radius * 0.12, 10), MAT.blush);
-    cheek.position.set(side * radius * 0.48 * sx, -radius * 0.08 * sy, frontZ + 0.05);
+    const cheek = mesh(new T.CircleGeometry(r * 0.12, 12), MAT.blush, side * r * 0.52, -r * 0.14, -0.1);
     g.add(lid, cheek);
   }
-  const mouth = new T.Mesh(new T.TorusGeometry(radius * 0.08, radius * 0.035, 4, 10), MAT.face);
-  mouth.position.set(0, -radius * 0.22 * sy, frontZ);
-  g.add(mouth);
+  g.add(mesh(new T.TorusGeometry(r * 0.07, r * 0.035, 5, 10), MAT.face, 0, -r * 0.3, 0));
   return g;
 }
 
-// A ground obstacle: n sleeping cacti lying side by side across every lane, each with an
-// arm raised in every lane, so each player sees exactly what they have to jump.
+// A ground obstacle: a saguaro that fell asleep across the whole track. It lies with its
+// head on a pillow at the front edge, wearing a nightcap; its arms stick up in the classic
+// elbow shape, one per lane, so every player sees exactly what to jump. Several units
+// (o.n) means several sleepy cacti side by side.
 function makeSleepingCactus(o, lanes, gap) {
   const g = new T.Group();
   const uw = o.large ? 24 : 16;
   const span = (lanes - 1) * gap + 40;
   const zc = -(lanes - 1) * gap / 2;
+  const front = zc + span / 2, backZ = zc - span / 2;
+  const green = [], tips = [];
   for (let i = 0; i < o.n; i++) {
     const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 4 : 0);
     const cx = i * (uw + 2) + uw / 2;
-    const r = uw * 0.5;
-    const logH = Math.min(h * 0.45, uw * 0.9);
-    const sy = logH / (2 * r);
-    const log = mesh(logGeo(r, span), MAT.cactus, cx, logH / 2, zc);
-    log.scale.y = sy;
-    g.add(log);
-    const sp = spinesGeo(r, span, 1, sy, o.v + i * 31);
-    if (sp) g.add(mesh(sp, MAT.spine, cx, logH / 2, zc));
-    const face = sleepyFace(r, 1, sy, span / 2 + 0.2);
-    face.position.set(cx, logH / 2, zc);
-    g.add(face);
-    // A raised arm in each lane reaches the full obstacle height.
-    const armR = uw * 0.26;
+    const R = uw * 0.5, cy = R;
+    // Trunk along z, a round crown at the front (its head) and a stump at the back.
+    green.push(alongZ(tube(R, span - R)).translate(cx, cy, zc - R / 2 + 0.01));
+    green.push(alongZ(dome(R, 0.85)).translate(cx, cy, front - R));
+    green.push(alongZ(dome(R, 0.25), -1).translate(cx, cy, backZ));
+    const dirt = mesh(new T.DodecahedronGeometry(R * 1.1, 0), MAT.dirt, cx, R * 0.35, backZ - 1);
+    dirt.scale.set(1.2, 0.5, 0.7);
+    g.add(dirt);
+    // Arms: up from the trunk, an elbow, then along the track, ending in a rounded tip.
+    const a = Math.max(3.2, R * 0.58);
     for (let l = 0; l < lanes; l++) {
-      const z = -l * gap + (hash(o.v + l * 5 + i) - 0.5) * 6;
-      const armLen = h - logH / 2;
-      const arm = mesh(new T.CapsuleGeometry(armR, Math.max(0.1, armLen - armR * 2), 5, 10), MAT.cactus, cx, logH / 2 + armLen / 2, z);
-      g.add(arm);
-      if (hash(o.v * 3 + l + i) > 0.55) g.add(mesh(new T.SphereGeometry(armR * 0.8, 10, 8), MAT.flower, cx, h - armR * 0.2, z));
+      const zl = -l * gap + (hash(o.v + l * 5 + i) - 0.5) * 4;
+      if (zl > front - R * 2.2) continue; // the head is there; it's tall enough on its own
+      const d = (l + i) % 2 ? 1 : -1;
+      const top = h - a;
+      const L = Math.min(gap * 0.38, 13);
+      green.push(tube(a, top - cy).translate(cx, (cy + top) / 2, zl));
+      green.push(new T.SphereGeometry(a, 22, 10).translate(cx, top, zl));
+      green.push(alongZ(tube(a, L), d).translate(cx, top, zl + d * L / 2));
+      tips.push(alongZ(dome(a, 0.9), d).translate(cx, top, zl + d * L));
+      if (hash(o.v * 3 + l + i) > 0.6) g.add(mesh(new T.SphereGeometry(a * 0.55, 10, 8), MAT.flower, cx, top + a * 0.85, zl + d * L * 0.9));
+    }
+    const sp = spinesAlongZ(R, backZ + 2, front - R, cx, cy, o.v + i * 31);
+    if (sp) g.add(new T.Mesh(sp, MAT.spine));
+    // Face on the crown, a pillow under it and a floppy nightcap on top.
+    const face = sleepyFace(R);
+    face.position.set(cx, cy, front - R + R * 0.86);
+    g.add(face);
+    const pillow = mesh(new T.SphereGeometry(1, 18, 10), MAT.pillow, cx, R * 0.32, front - R * 0.9);
+    pillow.scale.set(R * 1.7, R * 0.42, R * 1.25);
+    g.add(pillow);
+    const cap = new T.Group();
+    cap.position.set(cx, cy + R * 0.8, front - R * 1.15);
+    cap.rotation.set(-0.5, 0, (hash(o.v + i) - 0.5) * 0.6);
+    const cone = mesh(new T.ConeGeometry(R * 0.72, R * 2.1, 16), MAT.cap, 0, R * 1.05, 0);
+    const brim = mesh(new T.TorusGeometry(R * 0.72, R * 0.16, 8, 20), MAT.capTrim);
+    brim.rotation.x = Math.PI / 2;
+    const pom = mesh(new T.SphereGeometry(R * 0.26, 12, 10), MAT.capTrim, 0, R * 2.15, 0);
+    cap.add(cone, brim, pom);
+    g.add(cap);
+  }
+  g.add(new T.Mesh(T.mergeGeometries(green), MAT.cactus));
+  if (tips.length) g.add(new T.Mesh(T.mergeGeometries(tips), MAT.cactusTip));
+  for (const p of green.concat(tips)) p.dispose();
+  g.userData.faceZ = front;
+  return shadowed(g);
+}
+
+// A "bird" obstacle: one giant dragon flying across the whole track at the obstacle's
+// height. Its body fills the hitbox; everybody jumps or ducks the same dragon.
+function wingGeo(side) {
+  const v = [
+    [0, 0, 10], [0, 0, -30], [side * 40, 8, 4], [side * 84, 4, -8], [side * 64, 0, -42], [side * 34, 0, -50],
+  ];
+  const tris = [[0, 2, 1], [2, 5, 1], [2, 4, 5], [2, 3, 4]];
+  const pos = new Float32Array(tris.length * 9);
+  tris.forEach((t, i) => t.forEach((k, j) => pos.set(v[k], i * 9 + j * 3)));
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return { g, v };
+}
+function bone(a, b, r) {
+  const va = new T.Vector3(...a), vb = new T.Vector3(...b);
+  const len = va.distanceTo(vb);
+  const geo = new T.CylinderGeometry(r * 0.6, r, len, 6);
+  geo.translate(0, len / 2, 0);
+  const m = new T.Mesh(geo, MAT.dragonDark);
+  m.position.copy(va);
+  m.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), vb.sub(va).normalize());
+  return m;
+}
+
+function makeDragon(o, lanes, gap) {
+  const g = new T.Group();
+  const trackSpan = (lanes - 1) * gap + 40;
+  const span = Math.max(trackSpan + 40, 180);
+  const zc = -(lanes - 1) * gap / 2;
+  const front = zc + trackSpan / 2 + 16; // the head pokes out past the front lane
+  const cx = o.w / 2, cy = o.h / 2;
+  const segs = [];
+  const N = 20;
+  for (let i = 0; i < N; i++) {
+    const t = i / (N - 1);
+    const r = 12 * (1 - 0.8 * Math.pow(t, 1.2)) + 0.8;
+    const seg = new T.Group();
+    seg.position.set(cx, cy, front - 12 - t * (span - 12));
+    const body = mesh(new T.SphereGeometry(r, 16, 12), MAT.dragon);
+    body.scale.set(1.4, 0.95, 1.3);
+    const belly = mesh(new T.SphereGeometry(r * 0.8, 14, 10), MAT.dragonBelly, 0, -r * 0.32, 0);
+    belly.scale.set(1.25, 0.7, 1.3);
+    seg.add(body, belly);
+    if (i % 2 === 0 && i < N - 1) {
+      const spike = mesh(new T.ConeGeometry(r * 0.32, r * 0.95, 6), MAT.dragonHorn, 0, r * 0.95 + r * 0.3, 0);
+      spike.rotation.x = -0.35;
+      seg.add(spike);
+    }
+    segs.push({ seg, t });
+    g.add(seg);
+  }
+  // Tail spade
+  const spade = mesh(new T.ConeGeometry(6, 14, 4), MAT.dragonDark, 0, 0, -6);
+  spade.rotation.x = -Math.PI / 2;
+  spade.scale.set(1.6, 0.35, 1);
+  segs[N - 1].seg.add(spade);
+  // Head, facing out of the track toward the camera
+  const head = new T.Group();
+  head.position.set(cx, cy + 6, front + 4);
+  const skull = mesh(new T.SphereGeometry(11, 18, 14), MAT.dragon);
+  skull.scale.set(1.25, 1, 1.15);
+  const snout = mesh(new T.CapsuleGeometry(6.5, 10, 6, 14), MAT.dragon, 0, -2, 12);
+  snout.rotation.x = Math.PI / 2;
+  snout.scale.set(1.2, 1, 0.9);
+  const jaw = mesh(new T.CapsuleGeometry(5, 9, 6, 12), MAT.dragonBelly, 0, -6.5, 10);
+  jaw.rotation.x = Math.PI / 2 + 0.15;
+  head.add(skull, snout, jaw);
+  for (const side of [-1, 1]) {
+    const eye = mesh(new T.SphereGeometry(2.6, 12, 10), MAT.dragonEye, side * 6.5, 4, 7.5);
+    const pupil = mesh(new T.BoxGeometry(0.7, 3.4, 0.6), MAT.eye, side * 6.6, 4, 10);
+    const horn = mesh(new T.ConeGeometry(2.4, 14, 8), MAT.dragonHorn, side * 6, 11, -6);
+    horn.rotation.set(-0.9, 0, side * -0.35);
+    const nostril = mesh(new T.SphereGeometry(0.9, 8, 6), MAT.eye, side * 2.5, 1, 21.5);
+    const fang = mesh(new T.ConeGeometry(0.9, 3.5, 6), MAT.dragonHorn, side * 3.5, -5.5, 18);
+    fang.rotation.x = Math.PI;
+    head.add(eye, pupil, horn, nostril, fang);
+  }
+  g.add(head);
+  // Wings, hinged on the shoulders
+  const wings = [];
+  for (const side of [-1, 1]) {
+    const pivot = new T.Group();
+    pivot.position.set(cx + side * 13, cy + 7, front - Math.min(span * 0.3, 60));
+    const { g: wg, v } = wingGeo(side);
+    pivot.add(new T.Mesh(wg, MAT.wing));
+    pivot.add(bone(v[0], v[2], 2.2), bone(v[2], v[3], 1.6), bone(v[2], v[4], 1.2), bone(v[2], v[5], 1.2));
+    pivot.userData.side = side;
+    wings.push(pivot);
+    g.add(pivot);
+  }
+  // Tucked legs
+  for (const t of [0.12, 0.45]) {
+    for (const side of [-1, 1]) {
+      const leg = mesh(new T.CapsuleGeometry(2.6, 7, 4, 8), MAT.dragonDark, cx + side * 9, cy - 9, front - 12 - t * (span - 12));
+      leg.rotation.x = 0.9;
+      g.add(leg);
     }
   }
-  g.userData.faceZ = span / 2 + zc;
+  g.userData.dragon = { segs, wings, head, cy, front };
   return shadowed(g);
 }
 
-// A "bird" obstacle: two birds, one at each edge of the track, carry a sleeping cactus
-// between them at the obstacle's height. It's one shared thing for the whole pack.
-function makeBird() {
-  const g = new T.Group();
-  const body = mesh(new T.SphereGeometry(7, 14, 10), MAT.bird, 18, 12, 0);
-  body.scale.set(1.6, 0.75, 0.9);
-  const belly = mesh(new T.SphereGeometry(5.5, 12, 8), MAT.belly, 18, 9.5, 0);
-  belly.scale.set(1.5, 0.6, 0.8);
-  const head = mesh(new T.SphereGeometry(5, 14, 10), MAT.bird, 6, 16, 0);
-  const beak = mesh(new T.ConeGeometry(2, 7, 8), MAT.beak, 0, 15, 0);
-  beak.rotation.z = Math.PI / 2;
-  const e1 = mesh(new T.SphereGeometry(1.1, 8, 6), MAT.eye, 4, 17.5, 3.6);
-  const e2 = mesh(new T.SphereGeometry(1.1, 8, 6), MAT.eye, 4, 17.5, -3.6);
-  const tail = mesh(new T.ConeGeometry(3.5, 9, 4), MAT.birdWing, 31, 13, 0);
-  tail.rotation.z = -Math.PI / 2;
-  g.add(body, belly, head, beak, e1, e2, tail);
-  const wingGeo = new T.BoxGeometry(14, 1.4, 20);
-  wingGeo.translate(0, 0, 10);
-  const w1 = mesh(wingGeo, MAT.birdWing, 19, 15, 3);
-  const w2 = mesh(wingGeo, MAT.birdWing, 19, 15, -3);
-  w2.scale.z = -1;
-  g.add(w1, w2);
-  g.userData.wings = [w1, w2];
-  return shadowed(g);
-}
-
-function makeCarriedCactus(o, lanes, gap) {
-  const g = new T.Group();
-  const span = (lanes - 1) * gap + 40;
-  const zc = -(lanes - 1) * gap / 2;
-  const r = o.h / 2, sx = o.w / o.h;
-  const log = mesh(logGeo(r, span), MAT.cactus, o.w / 2, r, zc);
-  log.scale.x = sx;
-  g.add(log);
-  const sp = spinesGeo(r, span, sx, 1, o.id * 17);
-  if (sp) g.add(mesh(sp, MAT.spine, o.w / 2, r, zc));
-  const face = sleepyFace(r, sx, 1, span / 2 + 0.2);
-  face.position.set(o.w / 2, r, zc);
-  g.add(face);
-  g.add(mesh(new T.SphereGeometry(3, 10, 8), MAT.flower, o.w / 2, o.h + 1, zc));
-  const birds = [];
-  for (const end of [1, -1]) {
-    const bz = zc + end * (span / 2 + 8);
-    const b = makeBird();
-    b.position.set(o.w / 2 - 18, o.h + 18, bz);
-    const rope = mesh(new T.CylinderGeometry(0.5, 0.5, 18, 5), MAT.rope, o.w / 2, o.h + 9, zc + end * (span / 2 - 2));
-    rope.rotation.x = end * 0.5;
-    g.add(b, rope);
-    birds.push(b);
+function animateDragon(d, now, id) {
+  const ph = now / 1000 + id * 0.37;
+  for (const { seg, t } of d.segs) {
+    seg.position.y = d.cy + Math.sin(ph * 4 - t * 7) * (1 + t * 6);
   }
-  g.userData.birds = birds;
-  g.userData.faceZ = span / 2 + zc;
-  return shadowed(g);
+  d.head.position.y = d.cy + 6 + Math.sin(ph * 4) * 1.2;
+  const flap = Math.sin(ph * 5.2);
+  for (const w of d.wings) w.rotation.z = w.userData.side * (0.35 + flap * 0.6);
 }
 
 // Background scenery: smooth low-poly rocks, a few upright cacti and puffy clouds.
@@ -457,7 +559,7 @@ class Renderer {
   reset(view) {
     for (const a of this.actors.values()) { this.scene.remove(a.root); a.dispose(); }
     this.actors.clear();
-    for (const m of this.obs.values()) this.scene.remove(m);
+    for (const m of this.obs.values()) { this.scene.remove(m); disposeTree(m); }
     this.obs.clear();
     this.world = view.world;
     // You race in the front lane; everyone else lines up behind.
@@ -516,23 +618,16 @@ class Renderer {
       seen.add(o.id);
       let m = this.obs.get(o.id);
       if (!m) {
-        m = o.type === 'bird' ? makeCarriedCactus(o, this.lanes, this.gap) : makeSleepingCactus(o, this.lanes, this.gap);
+        m = o.type === 'bird' ? makeDragon(o, this.lanes, this.gap) : makeSleepingCactus(o, this.lanes, this.gap);
         this.obs.set(o.id, m);
         this.scene.add(m);
       }
       m.position.x = sx;
       m.position.y = o.type === 'bird' ? o.y : 0;
-      if (m.userData.birds) {
-        const flap = Math.sin(now / 90 + o.id);
-        for (const b of m.userData.birds) {
-          b.userData.wings[0].rotation.x = flap * 0.8;
-          b.userData.wings[1].rotation.x = -flap * 0.8;
-          b.position.y = o.h + 18 + flap * 1.5;
-        }
-      }
-      if (sx > -60 && sx < 1100) this.zzz.push({ x: sx + o.w / 2, y: m.position.y + (o.type === 'bird' ? o.h : o.h * 0.45) + 4, z: m.userData.faceZ, id: o.id });
+      if (m.userData.dragon) animateDragon(m.userData.dragon, now, o.id);
+      else if (sx > -60 && sx < 1100) this.zzz.push({ x: sx + o.w / 2, y: (o.large ? 24 : 16) * 1.9, z: m.userData.faceZ, id: o.id });
     }
-    for (const [id, m] of this.obs) if (!seen.has(id)) { this.scene.remove(m); this.obs.delete(id); }
+    for (const [id, m] of this.obs) if (!seen.has(id)) { this.scene.remove(m); disposeTree(m); this.obs.delete(id); }
 
     this.layoutScenery(W, back);
     this.moveCamera(me, world, dt, back);
