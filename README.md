@@ -24,6 +24,18 @@ PWA install and service workers need **HTTPS** (localhost is exempt), so host it
 
 `render.yaml` sets up a free web service (WebSockets work). Free instances sleep after ~15 idle minutes; the first visit after that takes ~1 minute to wake.
 
+### Getting found on Google
+
+The page ships with a keyword-focused title and description, canonical URL, Open Graph/Twitter preview image,
+`VideoGame` structured data, readable how-to-play/FAQ content, `robots.txt` and `sitemap.xml` (both generated with the live URL).
+After deploying:
+
+1. Open [Google Search Console](https://search.google.com/search-console), add a **URL prefix** property with your site URL.
+2. Choose **HTML tag** verification, copy the `content="..."` value into the `GOOGLE_SITE_VERIFICATION` env var on Render, redeploy, then press Verify.
+3. Under **Sitemaps**, submit `sitemap.xml`. Use **URL inspection → Request indexing** on the home page.
+
+A custom domain (set `SITE_URL`) and links from other sites (game directories such as itch.io, Reddit, Product Hunt) matter more for ranking than anything on the page.
+
 ### Docker
 
 ```bash

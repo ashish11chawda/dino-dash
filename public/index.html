@@ -2,18 +2,71 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-  <title>Dino Dash — multiplayer dino race</title>
-  <meta name="description" content="Race friends or computer dinos in an endless desert run. Create a room, share the code, jump and duck to be the last dino standing.">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Dino Dash — Free Multiplayer Dino Game Online | Play with Friends on Mobile &amp; PC</title>
+  <meta name="description" content="Play Dino Dash, a free multiplayer dino runner game online. Create a room for 2–10 players, race friends or computer dinos, and jump cacti to be the last dino standing. No download, works on mobile and PC, even offline.">
+  <link rel="canonical" href="%SITE_URL%/">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  %GOOGLE_VERIFY%
   <meta name="theme-color" content="#3fa34d">
+  <meta name="application-name" content="Dino Dash">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Dino Dash">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dino Dash">
+  <meta property="og:title" content="Dino Dash — Free Multiplayer Dino Game">
+  <meta property="og:description" content="Race your friends in a free online dino runner. Create a room, share the code, last dino standing wins. Plays on any phone or PC.">
+  <meta property="og:url" content="%SITE_URL%/">
+  <meta property="og:image" content="%SITE_URL%/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Colorful dinos racing past cacti in Dino Dash">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Dino Dash — Free Multiplayer Dino Game">
+  <meta name="twitter:description" content="Race friends or computer dinos in a free online dino runner. No download needed.">
+  <meta name="twitter:image" content="%SITE_URL%/og-image.png">
+
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="preload" href="/js/core.js" as="script">
   <link rel="stylesheet" href="/style.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": ["VideoGame", "WebApplication"],
+        "@id": "%SITE_URL%/#game",
+        "name": "Dino Dash",
+        "alternateName": ["Dino Dash multiplayer", "Multiplayer dino game"],
+        "url": "%SITE_URL%/",
+        "description": "A free multiplayer dino runner game you play in the browser. Create a room for 2 to 10 players, race friends or computer opponents, jump cacti and duck birds to be the last dino standing.",
+        "image": "%SITE_URL%/og-image.png",
+        "screenshot": "%SITE_URL%/og-image.png",
+        "genre": ["Runner", "Arcade", "Multiplayer", "Casual"],
+        "gamePlatform": ["Web browser", "Android", "iOS", "PC"],
+        "applicationCategory": "GameApplication",
+        "operatingSystem": "Any (web browser)",
+        "playMode": ["MultiPlayer", "SinglePlayer"],
+        "numberOfPlayers": { "@type": "QuantitativeValue", "minValue": 1, "maxValue": 10 },
+        "inLanguage": "en",
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+      },
+      {
+        "@type": "WebSite",
+        "@id": "%SITE_URL%/#site",
+        "name": "Dino Dash",
+        "url": "%SITE_URL%/"
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
   <!-- HOME -->
@@ -22,7 +75,7 @@
       <canvas id="logo-dino" width="112" height="112" aria-hidden="true"></canvas>
       <div>
         <h1>Dino Dash</h1>
-        <p class="tag">Jump, duck, outlast. Race friends or computer dinos.</p>
+        <p class="tag">Free multiplayer dino game. Race friends online or play vs computer.</p>
       </div>
       <span id="net-status" class="pill">connecting…</span>
     </header>
@@ -78,13 +131,71 @@
       <span id="ios-hint" class="muted small" hidden>To install: Share → Add to Home Screen</span>
       <span class="muted small">Space / ↑ jump · ↓ duck · on phones tap to jump, hold DUCK</span>
     </footer>
+
+    <article class="about">
+      <h2>A free multiplayer dino game you play in your browser</h2>
+      <p>
+        Dino Dash is an online dino runner game for up to 10 players. Your dino runs across the desert,
+        you jump over cacti and duck under birds, and the game keeps getting faster. Everyone races the
+        same course at the same time, and the last dino standing wins. It is free, needs no download or
+        sign-up, and works on mobile phones, tablets and PC.
+      </p>
+
+      <div class="about-grid">
+        <section>
+          <h3>Play with friends online</h3>
+          <p>Create a room for 2 to 10 players and send your friends the 4-letter code or invite link.
+          Make the room public and anyone online can join your race.</p>
+        </section>
+        <section>
+          <h3>Computer opponents</h3>
+          <p>Not enough people? Computer dinos fill the empty seats, on easy, normal or hard. You can also
+          race only computer players, even offline.</p>
+        </section>
+        <section>
+          <h3>Made for mobile</h3>
+          <p>Tap to jump and hold to duck. Install Dino Dash on your home screen and it opens like an app,
+          full screen, and plays without internet against the computer.</p>
+        </section>
+      </div>
+
+      <h2>How to play</h2>
+      <ol class="how">
+        <li><strong>Jump</strong> with Space, the up arrow or W. On a phone, tap the screen or the JUMP button.</li>
+        <li><strong>Duck</strong> with the down arrow or S, or hold DUCK. Ducking in the air drops you faster.</li>
+        <li>Jump cacti and low birds. Duck birds at head height. High birds fly over you.</li>
+        <li>Every 10 metres is a point. The game speeds up, and day turns to night as you go.</li>
+        <li>Crash and you watch the rest of the race. The last dino running wins the round.</li>
+      </ol>
+
+      <h2>Questions</h2>
+      <details>
+        <summary>Is Dino Dash free?</summary>
+        <p>Yes. It is free to play, with no ads, no account and nothing to download.</p>
+      </details>
+      <details>
+        <summary>How many players can race together?</summary>
+        <p>Up to 10 in one room. Rooms can mix people and computer players in any combination.</p>
+      </details>
+      <details>
+        <summary>Can I play the dino game on my phone?</summary>
+        <p>Yes. It runs in any modern mobile browser on Android and iPhone. Use "Install app" or
+        "Add to Home Screen" to keep it as an app.</p>
+      </details>
+      <details>
+        <summary>Can I play the dino game offline?</summary>
+        <p>Yes. Once the page has loaded, the vs computer mode and solo runs work without internet.
+        Online rooms need a connection.</p>
+      </details>
+    </article>
+    <noscript><p class="card">Dino Dash needs JavaScript to run. Turn it on to play the free multiplayer dino game.</p></noscript>
   </main>
 
   <!-- LOBBY -->
   <main id="lobby" class="screen" hidden>
     <header class="lobby-head">
       <button id="btn-leave" class="btn ghost small">← Leave</button>
-      <h1 id="l-name">Room</h1>
+      <h2 id="l-name">Room</h2>
     </header>
     <section class="card code-card">
       <div>

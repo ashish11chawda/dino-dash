@@ -1,0 +1,22 @@
+<!-- Source of public/og-image.png. To regenerate: copy into public/, open /og-src.html at 1200x630, screenshot, then remove it. -->
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:1200px;height:630px;overflow:hidden;font-family:system-ui,"Segoe UI",Roboto,sans-serif}
+#c{position:absolute;left:0;top:0;width:1200px;height:630px}
+.t{position:absolute;left:64px;top:58px;color:#2f2a20}
+.t h1{font-size:92px;margin:0;letter-spacing:-2px;font-weight:800}
+.t p{font-size:36px;margin:8px 0 0;font-weight:600;color:#4a4232}
+.badges{display:flex;gap:12px;margin-top:22px}
+.badges span{background:#3fa34d;color:#fff;font-size:24px;font-weight:700;padding:8px 18px;border-radius:99px}
+</style></head><body><canvas id="c" width="1200" height="630"></canvas>
+<div class="t"><h1>Dino Dash</h1><p>Free multiplayer dino game</p>
+<div class="badges"><span>2–10 players</span><span>Mobile &amp; PC</span><span>No download</span></div></div>
+<script src="/js/core.js"></script><script src="/js/render.js"></script><script>
+const C=DinoCore,R=DinoRender,cv=document.getElementById('c');
+const r=new R.Renderer(cv); cv.width=1200; cv.height=630; r.scale=630/260; r.w=1200/r.scale;
+const w=new C.World(12345); while(w.dist<2300) w.step();
+r.hud=()=>{};
+r.draw({world:w,players:[],countdown:-5000,hi:0});
+const ctx=r.ctx; ctx.setTransform(r.scale,0,0,r.scale,0,0);
+[[0,285,0],[1,345,62],[2,400,18],[3,450,96]].forEach(([i,x,y])=>R.drawDino(ctx,x,205,{y,duck:false,alive:true},C.COLORS[i],i,1));
+document.title='ready';
+</script></body></html>

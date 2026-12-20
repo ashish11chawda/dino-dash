@@ -1,5 +1,5 @@
 // Dino Dash service worker: app shell cached so "vs computer" works offline.
-const CACHE = 'dino-dash-v1';
+const CACHE = 'dino-dash-v2';
 const SHELL = [
   '/', '/index.html', '/style.css', '/js/core.js', '/js/render.js', '/js/app.js', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/apple-touch-icon.png',

@@ -6,3 +6,10 @@ services:
     buildCommand: npm ci --omit=dev
     startCommand: node server/index.js
     healthCheckPath: /health
+    envVars:
+      # Optional: paste the content="..." value from Google Search Console's HTML-tag verification.
+      - key: GOOGLE_SITE_VERIFICATION
+        sync: false
+      # Optional: set to your custom domain (https://example.com). Defaults to the onrender.com URL.
+      - key: SITE_URL
+        sync: false

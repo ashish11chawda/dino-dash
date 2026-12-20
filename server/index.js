@@ -3,6 +3,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 const C = require('../public/js/core.js');
 
@@ -19,28 +20,66 @@ const MIME = {
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
 };
 
+// The public address goes into the canonical link, social tags, sitemap and robots.txt.
+// Render sets RENDER_EXTERNAL_URL; SITE_URL overrides it (e.g. for a custom domain).
+const SITE_URL_ENV = (process.env.SITE_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
+const GOOGLE_VERIFY = process.env.GOOGLE_SITE_VERIFICATION || '';
+const BUILD_DATE = new Date().toISOString().slice(0, 10);
+
+function siteUrl(req) {
+  if (SITE_URL_ENV) return SITE_URL_ENV;
+  const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  return `${proto}://${req.headers.host || 'localhost:' + PORT}`;
+}
+
+const escAttr = (s) => s.replace(/[&"<>]/g, (c) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]);
+
+function fillTemplate(html, req) {
+  const verify = GOOGLE_VERIFY ? `<meta name="google-site-verification" content="${escAttr(GOOGLE_VERIFY)}">` : '';
+  return html.replaceAll('%SITE_URL%', siteUrl(req)).replace('%GOOGLE_VERIFY%', verify);
+}
+
+function reply(req, res, status, type, body, cache) {
+  const headers = { 'Content-Type': type, 'Cache-Control': cache, 'Vary': 'Accept-Encoding', 'X-Content-Type-Options': 'nosniff' };
+  const compressible = /text|javascript|json|manifest|svg|xml/.test(type) && body.length > 1024;
+  if (compressible && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    headers['Content-Encoding'] = 'gzip';
+    body = zlib.gzipSync(body);
+  }
+  res.writeHead(status, headers);
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
+const NOT_FOUND = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>Page not found — Dino Dash</title></head>
+<body style="font-family:system-ui,sans-serif;text-align:center;padding:4rem 1rem;background:#f6f0e1;color:#2f2a20">
+<h1>This page ran into a cactus</h1><p><a href="/">Play Dino Dash, the free multiplayer dino game</a></p></body></html>`;
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/health') { res.writeHead(200); return res.end('ok'); }
-  let p = decodeURIComponent(url.pathname);
-  if (p === '/') p = '/index.html';
+
+  if (url.pathname === '/robots.txt') {
+    return reply(req, res, 200, MIME['.txt'], `User-agent: *\nAllow: /\nDisallow: /ws\n\nSitemap: ${siteUrl(req)}/sitemap.xml\n`, 'public, max-age=3600');
+  }
+  if (url.pathname === '/sitemap.xml') {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+      `  <url><loc>${siteUrl(req)}/</loc><lastmod>${BUILD_DATE}</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>\n</urlset>\n`;
+    return reply(req, res, 200, 'application/xml; charset=utf-8', xml, 'public, max-age=3600');
+  }
+
+  let p;
+  try { p = decodeURIComponent(url.pathname); } catch { p = '/404'; }
+  if (p === '/' || p === '/index.html') p = '/index.html';
+  if (p === '/favicon.ico') p = '/icons/icon-192.png';
   const file = path.normalize(path.join(PUBLIC, p));
   if (!file.startsWith(PUBLIC + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
-    if (err) {
-      // Unknown paths fall back to the app shell (e.g. /r/ABCD style links).
-      return fs.readFile(path.join(PUBLIC, 'index.html'), (e2, html) => {
-        if (e2) { res.writeHead(404); return res.end('not found'); }
-        res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
-        res.end(html);
-      });
-    }
+    // A real 404, so search engines don't index endless copies of the home page.
+    if (err) return reply(req, res, 404, MIME['.html'], NOT_FOUND, 'no-cache');
     const ext = path.extname(file);
-    res.writeHead(200, {
-      'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Cache-Control': ext === '.png' ? 'public, max-age=86400' : 'no-cache',
-    });
-    res.end(data);
+    if (p === '/index.html') return reply(req, res, 200, MIME['.html'], fillTemplate(data.toString('utf8'), req), 'no-cache');
+    reply(req, res, 200, MIME[ext] || 'application/octet-stream', data, ext === '.png' ? 'public, max-age=604800' : 'no-cache');
   });
 });
 
