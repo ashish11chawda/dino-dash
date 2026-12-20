@@ -446,8 +446,12 @@ class DuckRig {
       : [b.Body];
   }
   reset() { for (const t of this.touched) { t.o.position.copy(t.p); t.o.quaternion.copy(t.q); } }
+  // Remember / return to the pose the run cycle produced this frame, to re-pose if needed.
+  snapshot() { for (const t of this.touched) { (t.sp ||= new T.Vector3()).copy(t.o.position); (t.sq ||= new T.Quaternion()).copy(t.o.quaternion); } }
+  restore() { for (const t of this.touched) { t.o.position.copy(t.sp); t.o.quaternion.copy(t.sq); } }
   // k: how far into the duck (0..1); height: the dino's standing height in world units.
-  apply(k, height) {
+  // lift: world units to take off the drop (so nothing sinks into the ground).
+  apply(k, height, lift = 0) {
     if (k < 0.002) return;
     const t = this.tune, b = this.b, inner = this.inner;
     inner.updateMatrixWorld(true);
@@ -455,7 +459,7 @@ class DuckRig {
     // Where the run cycle puts each ankle this frame (before the body drops): keep it there.
     const feet = this.legs.map((l) => l.low.localToWorld(l.ankle.clone()));
     // Drop the body, and any other chain hanging off the root (some tails do), but not the feet.
-    const drop = height * t.drop * k;
+    const drop = Math.max(0, height * t.drop * k - lift);
     for (const bone of this.dropped) {
       const wp = bone.getWorldPosition(new T.Vector3());
       wp.y -= drop;
@@ -505,6 +509,20 @@ class DinoActor {
     this.mixer = new T.AnimationMixer(inner);
     for (const [k, clip] of Object.entries(model.clips)) if (clip) this.actions[k] = this.mixer.clipAction(clip);
     this.rig = this.actions.duck ? null : DuckRig.make(inner, this.avatar.model);
+    // A sample of body, head and tail vertices (not legs: IK keeps those on the ground), to
+    // find how low the crouch has pushed the rest of the model.
+    this.samples = [];
+    if (this.rig) inner.traverse((o) => {
+      if (!o.isSkinnedMesh) return;
+      const pos = o.geometry.attributes.position, si = o.geometry.attributes.skinIndex, sw = o.geometry.attributes.skinWeight;
+      const step = Math.max(1, Math.floor(pos.count / 400));
+      for (let i = 0; i < pos.count; i += step) {
+        let best = 0, bw = -1;
+        for (let c = 0; c < 4; c++) { const wgt = sw.getComponent(i, c); if (wgt > bw) { bw = wgt; best = si.getComponent(i, c); } }
+        const bone = o.skeleton.bones[best];
+        if (bone && !/Leg|Foot|Pole/.test(bone.name)) this.samples.push([o, i]);
+      }
+    });
     this.duckK = 0;
   }
 
@@ -546,7 +564,31 @@ class DinoActor {
     this.body.scale.x = damp(this.body.scale.x, squash ? 1.12 : 1, 30, ctx.dt);
     if (this.rig) this.rig.reset();
     if (this.mixer) this.mixer.update(ctx.dt);
-    if (this.rig) this.rig.apply(this.duckK, this.height);
+    if (this.rig && this.duckK > 0.002) {
+      // Crouch as low as the pose allows without pushing belly, head or tail below where
+      // the plain run cycle already reaches (feet stay put: the legs are re-bent by IK).
+      this.rig.snapshot();
+      const base = Math.min(this.lowest(), 0.5);
+      let lift = 0;
+      for (let pass = 0; pass < 3; pass++) {
+        if (pass) this.rig.restore();
+        this.rig.apply(this.duckK, this.height, lift);
+        const sink = base - this.lowest();
+        if (sink < 0.3) break;
+        lift += sink + 0.4;
+      }
+    }
+  }
+
+  // Lowest sampled point of the skinned model, in world units above the actor's feet line.
+  lowest() {
+    this.root.updateMatrixWorld(true);
+    let min = Infinity;
+    for (const [mesh, i] of this.samples) {
+      mesh.getVertexPosition(i, _v1).applyMatrix4(mesh.matrixWorld);
+      if (_v1.y < min) min = _v1.y;
+    }
+    return min === Infinity ? 0 : min - this.root.matrixWorld.elements[13];
   }
 
   dispose() { if (this.mixer) this.mixer.stopAllAction(); }
