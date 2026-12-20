@@ -126,6 +126,7 @@
             <select id="c-level"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
           </label>
         </div>
+        <label class="field"><span>Mode</span><select id="c-goal"></select></label>
         <label class="check"><input type="checkbox" id="c-fill" checked> Fill empty seats with computer players</label>
         <label class="check"><input type="checkbox" id="c-public"> List publicly so anyone can join</label>
         <button id="btn-create" class="btn primary">Create room</button>
@@ -150,6 +151,7 @@
             <select id="s-level"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
           </label>
         </div>
+        <label class="field"><span>Mode</span><select id="s-goal"></select></label>
         <button id="btn-solo" class="btn">Start race</button>
         <button id="btn-practice" class="btn ghost">Solo run (no opponents)</button>
       </section>
@@ -195,7 +197,8 @@
         <li>Jump cacti and low birds. Duck birds at head height. High birds fly over you.</li>
         <li><strong>Pick your dino</strong>: T-Rex, raptor, triceratops, stegosaurus and more. In a room each dino can only be picked once.</li>
         <li>Every 10 metres is a point. The game speeds up, and day turns to night as you go.</li>
-        <li>Crash and you watch the rest of the race. The last dino running wins the round.</li>
+        <li>Crash in a last-dino-standing round and you watch the rest of the race. The last dino running wins the round.</li>
+        <li><strong>Race mode</strong>: pick a target score (3,000, 5,000 or 10,000) and the first dino to reach it wins. A crash doesn't knock you out, it knocks you down for a moment while the others run on.</li>
       </ol>
 
       <h2>Questions</h2>
@@ -255,6 +258,7 @@
               <select id="h-level"><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select>
             </label>
           </div>
+          <label class="field"><span>Mode</span><select id="h-goal"></select></label>
           <label class="check"><input type="checkbox" id="h-fill"> Fill empty seats with computer players</label>
           <label class="check"><input type="checkbox" id="h-public"> Listed publicly</label>
           <div class="row">

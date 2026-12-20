@@ -31,6 +31,16 @@
   const BOOST_EARN_TICKS = 20 * TICK_RATE; // one charge per 20 s alive
   const BOOST_MULT = 1.35;
 
+  // Race mode: the first dino to reach the goal score wins. A crash doesn't knock you out:
+  // you're stunned (standing still while the pack runs on) for STUN_TICKS, then you blink
+  // through obstacles for GHOST_TICKS so you can't crash into the same one twice.
+  const STUN_TICKS = Math.round(1.2 * TICK_RATE);
+  const GHOST_TICKS = TICK_RATE;
+  // Night (and with it boosting) starts at score 2500, so every goal is past it: before
+  // night nobody can boost and every dino still running would cross the line together.
+  const RACE_GOALS = [3000, 5000, 10000];
+  const isGoal = (g) => RACE_GOALS.includes(g);
+
   // Ten avatars, one per seat (rooms hold up to 10), so no two players in a room ever share one.
   // `model` is a CC0 Quaternius dinosaur in /models; `color` tints it and marks the player in the UI.
   const AVATARS = [
@@ -123,8 +133,11 @@
   }
 
   class World {
-    constructor(seed) {
+    // goal: the race's target score, or 0 for last-dino-standing.
+    constructor(seed, goal = 0) {
       this.seed = seed;
+      this.goal = isGoal(goal) ? goal : 0;
+      this.lag = 0; // how far the furthest-behind dino trails the shared distance (race crashes)
       this.course = new Course(seed);
       this.tick = 0;
       this.dist = 0;
@@ -136,7 +149,7 @@
       this.dist += this.speed * DT;
       this.tick++;
       this.course.ensure(this.dist + 2500);
-      this.course.trim(this.dist - 300);
+      this.course.trim(this.dist - 300 - this.lag);
     }
     get score() { return scoreOf(this.dist); }
     get night() { return nightAt(this.dist); }
@@ -144,16 +157,31 @@
 
   // `ahead` is how far this dino has pulled ahead of the shared world distance by boosting.
   function newDino() {
-    return { y: 0, vy: 0, duck: false, alive: true, deathTick: -1, deathDist: 0, jumpBuf: 0, ahead: 0, boostEnd: 0, boostsUsed: 0 };
+    return {
+      y: 0, vy: 0, duck: false, alive: true, deathTick: -1, deathDist: 0, jumpBuf: 0, ahead: 0, boostEnd: 0, boostsUsed: 0,
+      stunEnd: 0, ghostEnd: 0, crashes: 0, finishTick: -1,
+    };
   }
 
   const distOf = (d, world) => world.dist + d.ahead;
   const isBoosting = (d, tick) => tick < d.boostEnd;
+  const isStunned = (d, tick) => tick < (d.stunEnd || 0);
+  const isGhost = (d, tick) => tick < (d.ghostEnd || 0);
+  // Distance lost per stunned tick: the dino stands still while the world rolls on.
+  const stunLoss = (speed) => speed * DT;
+  // A race crash at tick k: stunned for the next STUN_TICKS ticks, and any boost ends.
+  function crash(d, k) {
+    d.stunEnd = k + STUN_TICKS + 1;
+    d.ghostEnd = d.stunEnd + GHOST_TICKS;
+    d.boostEnd = Math.min(d.boostEnd, k);
+    d.crashes = (d.crashes || 0) + 1;
+    d.crashTick = k;
+  }
   // Charges come from time alive in this race: everyone starts at tick 0.
   const boostCharges = (used, tick) => Math.max(0, Math.floor(tick / BOOST_EARN_TICKS) - used);
   const boostExtra = (speed) => speed * (BOOST_MULT - 1) * DT;
   function canBoost(d, world) {
-    return d.alive && !isBoosting(d, world.tick) && boostCharges(d.boostsUsed, world.tick) > 0 && nightAt(distOf(d, world)) >= 0.5;
+    return d.alive && !isBoosting(d, world.tick) && !isStunned(d, world.tick) && boostCharges(d.boostsUsed, world.tick) > 0 && nightAt(distOf(d, world)) >= 0.5;
   }
   function speedOf(d, world) { return world.speed * (isBoosting(d, world.tick) ? BOOST_MULT : 1); }
 
@@ -181,10 +209,27 @@
     return false;
   }
 
+  function fall(d) {
+    if (d.y > 0 || d.vy > 0) {
+      d.vy -= GRAVITY * (d.duck ? FAST_FALL : 1) * DT;
+      d.y += d.vy * DT;
+      if (d.y <= 0) { d.y = 0; d.vy = 0; }
+    }
+  }
+
   // Advance one dino by one tick. Call after world.step(). Returns true on the tick it dies.
-  // Sets d.boostStart to world.tick on the tick a boost begins.
+  // Sets d.boostStart to world.tick on the tick a boost begins. In a race it never dies:
+  // it sets d.crashTick on the tick it crashes and d.finishTick on the tick it reaches the goal.
   function stepDino(d, input, world) {
     if (!d.alive) return false;
+    if (isStunned(d, world.tick)) {
+      d.ahead -= stunLoss(world.speed);
+      if (-d.ahead > world.lag) world.lag = -d.ahead;
+      d.duck = false;
+      d.jumpBuf = 0;
+      fall(d);
+      return false;
+    }
     if (input.boost && canBoost(d, world)) {
       d.boostEnd = world.tick + BOOST_TICKS;
       d.boostStart = world.tick;
@@ -198,18 +243,25 @@
     if (d.jumpBuf > 0 && onGround(d)) { d.vy = JUMP_V; d.jumpBuf = 0; }
     else if (d.jumpBuf > 0) d.jumpBuf--;
     d.duck = !!input.duck;
-    if (d.y > 0 || d.vy > 0) {
-      d.vy -= GRAVITY * (d.duck ? FAST_FALL : 1) * DT;
-      d.y += d.vy * DT;
-      if (d.y <= 0) { d.y = 0; d.vy = 0; }
-    }
-    if (collides(d, world)) {
+    fall(d);
+    if (world.goal && d.finishTick < 0 && distOf(d, world) >= world.goal * 10) d.finishTick = world.tick;
+    if (!isGhost(d, world.tick) && collides(d, world)) {
+      if (world.goal) { crash(d, world.tick); return false; }
       d.alive = false;
       d.deathTick = world.tick;
       d.deathDist = distOf(d, world);
       return true;
     }
     return false;
+  }
+
+  // Places for a sorted results list: racers level on time (or no finish) and score share one.
+  function placeRanking(rows) {
+    rows.forEach((r, i) => {
+      const p = rows[i - 1];
+      r.place = p && (p.time ?? null) === (r.time ?? null) && p.score === r.score ? p.place : i + 1;
+    });
+    return rows;
   }
 
   // ---- Computer players ----
@@ -278,5 +330,6 @@
     BOT_LEVELS, BOT_NAMES, mulberry32, speedAt, scoreOf, nightAt, Course, World, Bot,
     newDino, stepDino, isDucking, onGround, collides, obstacleX, BIRD_FLY,
     BOOST_TICKS, BOOST_EARN_TICKS, BOOST_MULT, distOf, isBoosting, boostCharges, boostExtra, canBoost, speedOf,
+    STUN_TICKS, GHOST_TICKS, RACE_GOALS, placeRanking, isGoal, isStunned, isGhost, stunLoss, crash,
   };
 });
