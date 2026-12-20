@@ -15,8 +15,5 @@ By **Quaternius** (https://quaternius.com), from the Animated Dinosaur pack, dow
 
 The game recolors them at runtime.
 
-## Font: Press Start 2P — SIL Open Font License 1.1
-By CodeMan38 (https://fonts.google.com/specimen/Press+Start+2P). File: `public/fonts/press-start-2p.woff2`.
-
 ## three.js — MIT
 `public/vendor/three-bundle.js` is built from three.js r187 (https://threejs.org) with `npm run vendor`.

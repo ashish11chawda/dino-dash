@@ -6,7 +6,8 @@ Multiplayer endless-runner dino race for the web, installable as a PWA on phones
 - **Computer players**: the host can add/remove computer dinos (easy / normal / hard), or fill every empty seat automatically at the start. A real player joining a full room bumps a computer player.
 - **Play vs computer**: 1–9 computer opponents (or a solo run), fully offline once the app is installed.
 - **Rules**: everyone runs the same course; jump cacti and low birds, duck mid-height birds. Last dino standing wins. Rooms keep a win tally.
-- **3D pixel art**: the race is rendered in 3D (three.js) at low resolution, posterized and outlined so it reads as pixel art. Every racer has their own lane, and the camera follows your dino, so the perspective shifts as you run, jump and duck, and the field of view widens as the game speeds up.
+- **3D**: the race is rendered in full-resolution 3D (three.js) with soft shadows. Every racer has their own lane, and the camera follows your dino, so the perspective shifts as you run, jump and duck, and the field of view widens as the game speeds up.
+- **Sleeping cacti**: obstacles are shared by the whole pack. A cactus is one sleeping cactus lying across every lane with an arm raised in each lane to jump; a bird is two birds carrying a sleeping cactus across the track at head height (duck) or overhead.
 - **Pick your dino**: 10 avatars built on CC0 animated dinosaurs by Quaternius (T-Rex, Velociraptor, Triceratops, Stegosaurus, Parasaurolophus, Apatosaurus and a cartoon Dino), recolored per avatar. In a room no two people can hold the same dino: the server refuses a taken pick, and a person who takes a computer player's dino swaps it to a free one. All avatars share the same hitboxes, so the choice is purely cosmetic.
 - **Controls**: Space / ↑ / W to jump, ↓ / S to duck (in the air it drops you faster). On phones: tap anywhere or JUMP; hold DUCK.
 
@@ -51,7 +52,7 @@ Any Node host with WebSocket support works (Render, Fly.io, Railway, a VPS behin
 - `public/js/core.js` — the deterministic game core shared by browser and server: seeded course generator, fixed 60 Hz physics, collision, computer-player AI. Same seed ⇒ same course everywhere, so only dino heights go over the network.
 - `server/index.js` — static file server + WebSocket rooms (`/ws`). Runs the computer players for online rooms, relays player states at 20 Hz, ranks the results.
 - `public/js/app.js` — screens, avatar picker, networking with clock sync, the race session.
-- `public/js/render3d.js` — the 3D pixel-art renderer: low-res render target + posterize/outline pass, lanes, scenery, follow camera, HUD, and avatar thumbnails. `public/js/render.js` is the old 2D renderer, kept only for `scripts/og-src.html`.
+- `public/js/render3d.js` — the 3D renderer: lanes, shared sleeping-cactus obstacles, scenery, follow camera, HUD, and avatar thumbnails. `public/js/render.js` is the old 2D renderer, kept only for `scripts/og-src.html`.
 - `public/vendor/three-bundle.js` — three.js r187 plus GLTFLoader/SkeletonUtils, bundled with `npm run vendor` (dev dependencies: `three`, `esbuild`). `public/models/` — the dinosaur models; see `public/models/CREDITS.md` for licences.
 - `public/sw.js`, `public/manifest.webmanifest` — PWA. `npm run icons` regenerates the icons.
 

@@ -1,9 +1,11 @@
-// Dino Dash — 3D pixel-art renderer.
-// The scene is drawn in real 3D (three.js) into a small render target, then posterized,
-// outlined and scaled up with nearest-neighbour filtering, so it reads as pixel art.
-// Game units map 1:1 to scene units: x runs along the track, y is up, and each racer
-// gets their own lane in z. The camera follows your dino, so the perspective shifts
-// as it runs, jumps and ducks.
+// Dino Dash — 3D renderer (three.js).
+// Full-resolution, antialiased 3D with soft shadows. Game units map 1:1 to scene units:
+// x runs along the track, y is up, and each racer gets their own lane in z. The camera
+// follows your dino, so the perspective shifts as it runs, jumps and ducks.
+//
+// Obstacles are shared by the whole pack: a cactus is one sleeping cactus lying across
+// every lane (with a raised arm in each lane to jump over), and a bird is a pair of
+// birds carrying a sleeping cactus across the track at that height.
 import * as T from '/vendor/three-bundle.js';
 
 const C = window.DinoCore;
@@ -12,169 +14,218 @@ const laneGap = (lanes) => (lanes <= 4 ? 40 : lanes <= 6 ? 32 : 26); // gap betw
 const DINO_LEN = 62;          // every model is fitted into this box, so all avatars match the hitboxes
 const DINO_H = 54;
 const AIR_TIME = (2 * C.JUMP_V) / C.GRAVITY;
+const MAX_DPR = 2;
 const hash = (n) => { n = Math.imul(n ^ 0x5bd1e995, 0x27d4eb2d); n ^= n >>> 15; return (n >>> 0) / 4294967296; };
 const lerp = (a, b, t) => a + (b - a) * t;
-const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const damp = (cur, target, rate, dt) => lerp(cur, target, 1 - Math.exp(-rate * dt));
 const col = (hex) => new T.Color(hex);
+const dpr = () => Math.min(window.devicePixelRatio || 1, MAX_DPR);
 
-// ---------------------------------------------------------------- pixel pipeline
-const POST_FRAG = /* glsl */ `
-  #include <packing>
-  uniform sampler2D tColor;
-  uniform sampler2D tDepth;
-  uniform vec2 res;
-  uniform float cNear;
-  uniform float cFar;
-  uniform float levels;
-  uniform float outline;
-  varying vec2 vUv;
-  float viewDepth(vec2 uv) {
-    float d = texture2D(tDepth, uv).x;
-    return -perspectiveDepthToViewZ(d, cNear, cFar);
-  }
-  void main() {
-    vec2 px = 1.0 / res;
-    vec4 c = texture2D(tColor, vUv);
-    float d = viewDepth(vUv);
-    float far = max(max(viewDepth(vUv - vec2(px.x, 0.0)), viewDepth(vUv + vec2(px.x, 0.0))),
-                    max(viewDepth(vUv - vec2(0.0, px.y)), viewDepth(vUv + vec2(0.0, px.y))));
-    float edge = outline * step(d * 0.08 + 3.0, far - d);
-    vec3 s = pow(max(c.rgb, 0.0), vec3(1.0 / 2.2));
-    s = floor(s * levels + 0.5) / levels;
-    vec3 rgb = pow(s, vec3(2.2));
-    rgb = mix(rgb, rgb * 0.28, edge);
-    float a = max(c.a, edge);
-    gl_FragColor = linearToOutputTexel(vec4(rgb, a));
-  }`;
-
-class PixelPipeline {
-  constructor(canvas, { alpha = false } = {}) {
-    this.renderer = new T.WebGLRenderer({ canvas, antialias: false, alpha, preserveDrawingBuffer: alpha, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(1);
-    this.renderer.shadowMap.enabled = !alpha;
-    this.renderer.shadowMap.type = T.BasicShadowMap;
-    if (alpha) this.renderer.setClearColor(0x000000, 0);
-    this.rt = new T.WebGLRenderTarget(2, 2, {
-      minFilter: T.NearestFilter, magFilter: T.NearestFilter, depthTexture: new T.DepthTexture(2, 2),
-    });
-    this.post = new T.ShaderMaterial({
-      uniforms: {
-        tColor: { value: this.rt.texture }, tDepth: { value: this.rt.depthTexture }, res: { value: new T.Vector2(2, 2) },
-        cNear: { value: 1 }, cFar: { value: 1000 }, levels: { value: 14 }, outline: { value: 1 },
-      },
-      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-      fragmentShader: POST_FRAG,
-      transparent: alpha,
-      depthTest: false,
-      depthWrite: false,
-    });
-    this.postScene = new T.Scene();
-    this.postScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), this.post));
-    this.postCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this.w = 2; this.h = 2;
-  }
-  setSize(w, h) {
-    w = Math.max(2, Math.round(w)); h = Math.max(2, Math.round(h));
-    if (w === this.w && h === this.h) return;
-    this.w = w; this.h = h;
-    this.renderer.setSize(w, h, false);
-    this.rt.setSize(w, h);
-    this.post.uniforms.res.value.set(w, h);
-  }
-  render(scene, camera) {
-    this.post.uniforms.cNear.value = camera.near;
-    this.post.uniforms.cFar.value = camera.far;
-    this.renderer.setRenderTarget(this.rt);
-    this.renderer.clear();
-    this.renderer.render(scene, camera);
-    this.renderer.setRenderTarget(null);
-    this.renderer.render(this.postScene, this.postCam);
-  }
+function makeRenderer(canvas, alpha = false) {
+  const r = new T.WebGLRenderer({ canvas, antialias: true, alpha, preserveDrawingBuffer: alpha, powerPreference: 'high-performance' });
+  r.toneMapping = T.NeutralToneMapping; // keeps the avatar colors saturated
+  r.toneMappingExposure = 1.0;
+  r.shadowMap.enabled = !alpha;
+  r.shadowMap.type = T.PCFShadowMap;
+  if (alpha) r.setClearColor(0x000000, 0);
+  return r;
 }
 
-// ---------------------------------------------------------------- materials
-const GRADIENT = (() => {
-  const t = new T.DataTexture(new Uint8Array([110, 185, 255]), 3, 1, T.RedFormat);
-  t.minFilter = t.magFilter = T.NearestFilter;
-  t.needsUpdate = true;
-  return t;
-})();
-const toon = (opts) => new T.MeshToonMaterial({ gradientMap: GRADIENT, ...opts });
-const VERTEX_TOON = toon({ vertexColors: true });
+// ---------------------------------------------------------------- materials & geometry
+const std = (hex, o = {}) => new T.MeshStandardMaterial({ color: hex, roughness: 0.75, metalness: 0, ...o });
+const MAT = {
+  cactus: std('#3f9e4d', { roughness: 0.6 }),
+  cactusDark: std('#2e7a3b', { roughness: 0.6 }),
+  spine: std('#f3ecd2', { roughness: 0.5 }),
+  flower: std('#f27ca3', { roughness: 0.5 }),
+  face: std('#173d1e', { roughness: 0.4 }),
+  blush: std('#f59aa8', { roughness: 0.6 }),
+  bird: std('#7c6a8f'),
+  birdWing: std('#5f4f72'),
+  belly: std('#c9b8dc'),
+  beak: std('#e8a33d', { roughness: 0.5 }),
+  eye: std('#151515', { roughness: 0.2 }),
+  rope: std('#9a7a4f'),
+  rock: std('#c4774f', { flatShading: true, roughness: 0.95 }),
+  rock2: std('#a95f3d', { flatShading: true, roughness: 0.95 }),
+  pebble: std('#a8875a', { flatShading: true, roughness: 1 }),
+  post: std('#8a6a45'),
+  postTop: std('#e4572e'),
+};
 
-// A box with one flat vertex color, ready to merge.
-function box(w, h, d, x, y, z, hex) {
-  const g = new T.BoxGeometry(w, h, d);
-  g.translate(x, y, z);
-  const c = col(hex), n = g.attributes.position.count, a = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
-  g.setAttribute('color', new T.BufferAttribute(a, 3));
+const shadowed = (o) => { o.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); return o; };
+const mesh = (geo, mat, x = 0, y = 0, z = 0) => { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); return m; };
+
+// A capsule lying along z (the track's width).
+function logGeo(radius, length) {
+  const g = new T.CapsuleGeometry(radius, Math.max(0.1, length - radius * 2), 6, 16);
+  g.rotateX(Math.PI / 2);
   return g;
 }
-const merge = (parts) => { const g = T.mergeGeometries(parts); for (const p of parts) p.dispose(); return g; };
 
-// ---------------------------------------------------------------- props
-const cactusCache = new Map();
-function cactusGeometry(large, n, v) {
-  const key = `${large ? 1 : 0}${n}${v}`;
-  if (cactusCache.has(key)) return cactusCache.get(key);
-  const uw = large ? 24 : 16, baseH = large ? 48 : 34;
-  const green = '#3d9a4b', dark = '#2c7139', light = '#62c26f';
+// Little spines scattered over a log, merged into one mesh.
+function spinesGeo(radius, length, sx, sy, seed) {
   const parts = [];
+  const n = Math.round(length / 9);
   for (let i = 0; i < n; i++) {
-    const h = baseH - (hash(v + i) < 0.4 && n > 1 ? 5 : 0);
-    const x0 = i * (uw + 2), sw = Math.round(uw * 0.46), cx = x0 + uw / 2, depth = sw;
-    parts.push(box(sw, h, depth, cx, h / 2, 0, green));
-    parts.push(box(sw * 0.5, h - 6, depth + 0.6, cx, h / 2 - 2, 0, dark)); // ribs
-    parts.push(box(sw - 2, 2, depth - 2, cx, h + 1, 0, light));
-    const arm = Math.max(3, Math.round(sw * 0.55));
-    const la = h * (0.32 + hash(v + i * 7) * 0.25), ra = h * (0.42 + hash(v + i * 13) * 0.3);
-    parts.push(box(cx - sw / 2 - x0, arm, arm, x0 + (cx - sw / 2 - x0) / 2, la, 0, green));
-    parts.push(box(arm, 13, arm, x0 + arm / 2, la + 6, 0, green));
-    parts.push(box(x0 + uw - (cx + sw / 2), arm, arm, (cx + sw / 2 + x0 + uw) / 2, ra, 0, green));
-    parts.push(box(arm, 13, arm, x0 + uw - arm / 2, ra + 6, 0, green));
-    if (hash(v * 3 + i) > 0.6) parts.push(box(4, 4, 4, cx, h + 3, 0, '#f27ca3')); // flower
+    const a = hash(seed + i * 7) * Math.PI * 1.1 - 0.05; // mostly on the top half
+    const z = -length / 2 + radius + hash(seed + i * 13) * (length - radius * 2);
+    const g = new T.ConeGeometry(0.7, 3.2, 4);
+    const nx = Math.cos(a), ny = Math.sin(a);
+    g.rotateZ(Math.atan2(ny, nx) - Math.PI / 2);
+    g.translate(nx * radius * sx, ny * radius * sy, z);
+    parts.push(g);
   }
-  const g = merge(parts);
-  cactusCache.set(key, g);
+  return parts.length ? T.mergeGeometries(parts) : null;
+}
+
+// The sleeping cactus face: closed eyes and rosy cheeks on the front end of a log.
+function sleepyFace(radius, sx, sy, frontZ) {
+  const g = new T.Group();
+  for (const side of [-1, 1]) {
+    const lid = new T.Mesh(new T.TorusGeometry(radius * 0.18, radius * 0.045, 4, 10, Math.PI), MAT.face);
+    lid.rotation.z = Math.PI; // a "u" curve: eyes shut
+    lid.position.set(side * radius * 0.32 * sx, radius * 0.2 * sy, frontZ);
+    const cheek = new T.Mesh(new T.CircleGeometry(radius * 0.12, 10), MAT.blush);
+    cheek.position.set(side * radius * 0.48 * sx, -radius * 0.08 * sy, frontZ + 0.05);
+    g.add(lid, cheek);
+  }
+  const mouth = new T.Mesh(new T.TorusGeometry(radius * 0.08, radius * 0.035, 4, 10), MAT.face);
+  mouth.position.set(0, -radius * 0.22 * sy, frontZ);
+  g.add(mouth);
   return g;
 }
 
+// A ground obstacle: n sleeping cacti lying side by side across every lane, each with an
+// arm raised in every lane, so each player sees exactly what they have to jump.
+function makeSleepingCactus(o, lanes, gap) {
+  const g = new T.Group();
+  const uw = o.large ? 24 : 16;
+  const span = (lanes - 1) * gap + 40;
+  const zc = -(lanes - 1) * gap / 2;
+  for (let i = 0; i < o.n; i++) {
+    const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 4 : 0);
+    const cx = i * (uw + 2) + uw / 2;
+    const r = uw * 0.5;
+    const logH = Math.min(h * 0.45, uw * 0.9);
+    const sy = logH / (2 * r);
+    const log = mesh(logGeo(r, span), MAT.cactus, cx, logH / 2, zc);
+    log.scale.y = sy;
+    g.add(log);
+    const sp = spinesGeo(r, span, 1, sy, o.v + i * 31);
+    if (sp) g.add(mesh(sp, MAT.spine, cx, logH / 2, zc));
+    const face = sleepyFace(r, 1, sy, span / 2 + 0.2);
+    face.position.set(cx, logH / 2, zc);
+    g.add(face);
+    // A raised arm in each lane reaches the full obstacle height.
+    const armR = uw * 0.26;
+    for (let l = 0; l < lanes; l++) {
+      const z = -l * gap + (hash(o.v + l * 5 + i) - 0.5) * 6;
+      const armLen = h - logH / 2;
+      const arm = mesh(new T.CapsuleGeometry(armR, Math.max(0.1, armLen - armR * 2), 5, 10), MAT.cactus, cx, logH / 2 + armLen / 2, z);
+      g.add(arm);
+      if (hash(o.v * 3 + l + i) > 0.55) g.add(mesh(new T.SphereGeometry(armR * 0.8, 10, 8), MAT.flower, cx, h - armR * 0.2, z));
+    }
+  }
+  g.userData.faceZ = span / 2 + zc;
+  return shadowed(g);
+}
+
+// A "bird" obstacle: two birds, one at each edge of the track, carry a sleeping cactus
+// between them at the obstacle's height. It's one shared thing for the whole pack.
 function makeBird() {
   const g = new T.Group();
-  const body = '#7c6a8f', belly = '#b9a7cc', beak = '#e8a33d';
-  const core = merge([
-    box(22, 8, 10, 20, 12, 0, body), box(14, 4, 8, 22, 8.5, 0, belly),
-    box(9, 9, 9, 8, 15, 0, body), box(8, 3, 4, 0, 13, 0, beak), box(8, 3, 6, 34, 14, 0, body),
-    box(2, 2, 10.2, 6, 17, 0, '#ffffff'), box(1, 1, 10.4, 5.5, 17, 0, '#151515'),
-  ]);
-  g.add(new T.Mesh(core, VERTEX_TOON));
-  const wingGeo = merge([box(16, 2, 18, 0, 0, 9, '#5f4f72'), box(10, 2, 8, 2, 0, 22, '#5f4f72')]);
-  const w1 = new T.Mesh(wingGeo, VERTEX_TOON); w1.position.set(20, 15, 4);
-  const w2 = new T.Mesh(wingGeo, VERTEX_TOON); w2.position.set(20, 15, -4); w2.scale.z = -1;
+  const body = mesh(new T.SphereGeometry(7, 14, 10), MAT.bird, 18, 12, 0);
+  body.scale.set(1.6, 0.75, 0.9);
+  const belly = mesh(new T.SphereGeometry(5.5, 12, 8), MAT.belly, 18, 9.5, 0);
+  belly.scale.set(1.5, 0.6, 0.8);
+  const head = mesh(new T.SphereGeometry(5, 14, 10), MAT.bird, 6, 16, 0);
+  const beak = mesh(new T.ConeGeometry(2, 7, 8), MAT.beak, 0, 15, 0);
+  beak.rotation.z = Math.PI / 2;
+  const e1 = mesh(new T.SphereGeometry(1.1, 8, 6), MAT.eye, 4, 17.5, 3.6);
+  const e2 = mesh(new T.SphereGeometry(1.1, 8, 6), MAT.eye, 4, 17.5, -3.6);
+  const tail = mesh(new T.ConeGeometry(3.5, 9, 4), MAT.birdWing, 31, 13, 0);
+  tail.rotation.z = -Math.PI / 2;
+  g.add(body, belly, head, beak, e1, e2, tail);
+  const wingGeo = new T.BoxGeometry(14, 1.4, 20);
+  wingGeo.translate(0, 0, 10);
+  const w1 = mesh(wingGeo, MAT.birdWing, 19, 15, 3);
+  const w2 = mesh(wingGeo, MAT.birdWing, 19, 15, -3);
+  w2.scale.z = -1;
   g.add(w1, w2);
   g.userData.wings = [w1, w2];
-  g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+  return shadowed(g);
+}
+
+function makeCarriedCactus(o, lanes, gap) {
+  const g = new T.Group();
+  const span = (lanes - 1) * gap + 40;
+  const zc = -(lanes - 1) * gap / 2;
+  const r = o.h / 2, sx = o.w / o.h;
+  const log = mesh(logGeo(r, span), MAT.cactus, o.w / 2, r, zc);
+  log.scale.x = sx;
+  g.add(log);
+  const sp = spinesGeo(r, span, sx, 1, o.id * 17);
+  if (sp) g.add(mesh(sp, MAT.spine, o.w / 2, r, zc));
+  const face = sleepyFace(r, sx, 1, span / 2 + 0.2);
+  face.position.set(o.w / 2, r, zc);
+  g.add(face);
+  g.add(mesh(new T.SphereGeometry(3, 10, 8), MAT.flower, o.w / 2, o.h + 1, zc));
+  const birds = [];
+  for (const end of [1, -1]) {
+    const bz = zc + end * (span / 2 + 8);
+    const b = makeBird();
+    b.position.set(o.w / 2 - 18, o.h + 18, bz);
+    const rope = mesh(new T.CylinderGeometry(0.5, 0.5, 18, 5), MAT.rope, o.w / 2, o.h + 9, zc + end * (span / 2 - 2));
+    rope.rotation.x = end * 0.5;
+    g.add(b, rope);
+    birds.push(b);
+  }
+  g.userData.birds = birds;
+  g.userData.faceZ = span / 2 + zc;
+  return shadowed(g);
+}
+
+// Background scenery: smooth low-poly rocks, a few upright cacti and puffy clouds.
+function mesaGroup(v) {
+  const g = new T.Group();
+  const w = 120 + hash(v + 1) * 160, h = 60 + hash(v + 2) * 140, d = 70 + hash(v + 3) * 80;
+  const layers = 2 + Math.floor(hash(v + 4) * 3);
+  for (let i = 0; i < layers; i++) {
+    const f = 1 - i * 0.2, lh = h / layers;
+    const m = mesh(new T.CylinderGeometry(w * f * 0.42, w * f * 0.5, lh, 7), i % 2 ? MAT.rock2 : MAT.rock, (hash(v + i * 9) - 0.5) * 18, lh * (i + 0.5), 0);
+    m.scale.z = d / w;
+    m.rotation.y = hash(v + i) * 3;
+    g.add(m);
+  }
   return g;
 }
 
-const mesaCache = [];
-function mesaGeometry(v) {
-  if (mesaCache[v]) return mesaCache[v];
-  const parts = [];
-  const tones = ['#c9774f', '#b5643f', '#d98c5f', '#a95a3a'];
-  const w = 120 + hash(v + 1) * 160, h = 60 + hash(v + 2) * 140, d = 70 + hash(v + 3) * 80;
-  const layers = 3 + Math.floor(hash(v + 4) * 3);
-  for (let i = 0; i < layers; i++) {
-    const f = 1 - i * 0.16, lh = h / layers;
-    parts.push(box(w * f, lh, d * f, (hash(v + i * 9) - 0.5) * 18, lh * (i + 0.5), 0, tones[(i + v) % tones.length]));
+function uprightCactus(v) {
+  const g = new T.Group();
+  const h = 30 + hash(v) * 40, r = 5 + hash(v + 1) * 3;
+  g.add(mesh(new T.CapsuleGeometry(r, h - r * 2, 5, 10), MAT.cactus, 0, h / 2, 0));
+  for (const side of [-1, 1]) {
+    if (hash(v + side * 7) < 0.3) continue;
+    const ay = h * (0.35 + hash(v + side) * 0.3), al = 8 + hash(v + side * 3) * 8;
+    const arm = mesh(new T.CapsuleGeometry(r * 0.6, al, 4, 8), MAT.cactus, side * (r + 4), ay + al / 2, 0);
+    const elbow = mesh(new T.CapsuleGeometry(r * 0.6, 4, 4, 8), MAT.cactus, side * (r + 1), ay, 0);
+    elbow.rotation.z = Math.PI / 2;
+    g.add(arm, elbow);
   }
-  return (mesaCache[v] = merge(parts));
+  return shadowed(g);
 }
 
-const cloudGeo = merge([box(60, 14, 30, 0, 0, 0, '#ffffff'), box(34, 14, 26, 8, 12, 0, '#ffffff'), box(22, 10, 22, -22, 4, 0, '#f1f4fb')]);
-const pebbleGeo = new T.BoxGeometry(3, 2, 3);
+const cloudMat = new T.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true, fog: false, transparent: true, opacity: 0.95 });
+function cloud(v) {
+  const g = new T.Group();
+  const n = 3 + Math.floor(hash(v) * 3);
+  for (let i = 0; i < n; i++) {
+    const r = 14 + hash(v + i) * 14;
+    g.add(mesh(new T.IcosahedronGeometry(r, 1), cloudMat, (i - n / 2) * 20, hash(v + i * 3) * 10, hash(v + i * 5) * 10));
+  }
+  return g;
+}
 
 // ---------------------------------------------------------------- avatars
 const loader = new T.GLTFLoader();
@@ -208,20 +259,21 @@ function avatarMaterial(avatar, src) {
   const key = src.name || src.uuid;
   if (mats.has(key)) return mats.get(key);
   const base = src.color ? src.color.clone() : col('#888888');
-  const keep = /black|eye|teeth|tongue|^red$|white/i.test(src.name || '');
+  const name = src.name || '';
+  const keep = /black|eye|teeth|tongue|^red$|white/i.test(name);
   let out = base;
   if (!keep) {
     const a = col(avatar.color).getHSL({}, T.SRGBColorSpace);
     const h = base.getHSL({}, T.SRGBColorSpace);
-    const lightPart = h.l > 0.42 || /light|secondary|yellow/i.test(src.name || '');
+    const lightPart = h.l > 0.42 || /light|secondary|yellow/i.test(name);
     out = new T.Color().setHSL(
       lightPart ? (a.h + 0.08) % 1 : a.h,
       lightPart ? a.s * 0.45 : Math.min(1, a.s * 0.95),
-      lightPart ? 0.78 : Math.max(0.3, Math.min(0.58, a.l * 0.95)),
+      lightPart ? 0.78 : Math.max(0.3, Math.min(0.55, a.l * 0.92)),
       T.SRGBColorSpace,
     );
   }
-  const m = toon({ color: out, name: src.name });
+  const m = new T.MeshStandardMaterial({ color: out, name, roughness: /eye|black/i.test(name) ? 0.25 : 0.62, metalness: 0 });
   mats.set(key, m);
   return m;
 }
@@ -295,29 +347,31 @@ class DinoActor {
 }
 
 function placeholderDino(hex) {
-  const g = merge([box(30, 26, 18, 20, 25, 0, hex), box(22, 16, 16, 40, 42, 0, hex), box(8, 14, 6, 14, 7, 4, hex), box(8, 14, 6, 26, 7, -4, hex)]);
-  const m = new T.Mesh(g, VERTEX_TOON);
-  m.castShadow = true;
-  return m;
+  const g = new T.Group();
+  const m = std(hex);
+  g.add(mesh(new T.CapsuleGeometry(12, 14, 4, 10), m, 22, 24, 0), mesh(new T.SphereGeometry(10, 12, 10), m, 42, 42, 0));
+  g.children[0].rotation.z = Math.PI / 2;
+  return shadowed(g);
 }
 
 // ---------------------------------------------------------------- the race scene
-const DAY = { sky: '#9fd4ee', horizon: '#f7e6c4', ground: '#e8cf9c', track: '#dcbd86', hemi: 1.6, sun: 2.4, sunCol: '#fff3d6' };
-const NIGHT = { sky: '#141a3a', horizon: '#2f3560', ground: '#4a4a6e', track: '#3f3f62', hemi: 0.7, sun: 0.9, sunCol: '#9fb0ff' };
+const DAY = { sky: '#8fcdee', horizon: '#f6e3c0', ground: '#e6cb94', track: '#d9b97f', hemi: 1.15, sun: 2.6, sunCol: '#fff1d6' };
+const NIGHT = { sky: '#131938', horizon: '#2c3260', ground: '#46476c', track: '#3b3c60', hemi: 0.45, sun: 0.8, sunCol: '#9fb0ff' };
 
 class Renderer {
   constructor(canvas, hudCanvas) {
     this.canvas = canvas;
     this.hud = hudCanvas;
     this.hctx = hudCanvas.getContext('2d');
-    this.px = new PixelPipeline(canvas);
+    this.gl = makeRenderer(canvas);
     this.scene = new T.Scene();
-    this.camera = new T.PerspectiveCamera(34, 2, 10, 4000);
+    this.camera = new T.PerspectiveCamera(34, 2, 5, 5000);
     this.cam = { y: 0, duck: 0, shake: 0, lean: 0, fov: 34 };
     this.actors = new Map();
     this.obs = new Map();
     this.world = null;
     this.lanes = 1;
+    this.gap = laneGap(1);
     this.last = performance.now();
     this.buildWorld();
     this.resize();
@@ -325,57 +379,57 @@ class Renderer {
 
   buildWorld() {
     const s = this.scene;
-    s.fog = new T.Fog(DAY.horizon, 900, 2600);
+    s.fog = new T.Fog(DAY.horizon, 1100, 3200);
     s.background = col(DAY.sky);
     this.hemi = new T.HemisphereLight(DAY.sky, DAY.ground, DAY.hemi);
     this.sun = new T.DirectionalLight(DAY.sunCol, DAY.sun);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(1024, 1024);
+    this.sun.shadow.mapSize.set(2048, 2048);
     const sc = this.sun.shadow.camera;
-    sc.left = -420; sc.right = 420; sc.top = 260; sc.bottom = -260; sc.near = 10; sc.far = 1400;
-    this.sun.shadow.bias = -0.002;
+    sc.left = -460; sc.right = 460; sc.top = 300; sc.bottom = -300; sc.near = 10; sc.far = 1600;
+    this.sun.shadow.bias = -0.0008;
+    this.sun.shadow.normalBias = 0.6;
+    this.sun.shadow.radius = 3;
     s.add(this.hemi, this.sun, this.sun.target);
 
-    this.ground = new T.Mesh(new T.PlaneGeometry(9000, 4000), toon({ color: DAY.ground }));
+    this.groundMat = std(DAY.ground, { roughness: 1 });
+    this.ground = mesh(new T.PlaneGeometry(10000, 5000), this.groundMat, 1000, 0, -1500);
     this.ground.rotation.x = -Math.PI / 2;
-    this.ground.position.set(1000, 0, -1200);
     this.ground.receiveShadow = true;
     s.add(this.ground);
-    this.trackMat = toon({ color: DAY.track });
+    this.trackMat = std(DAY.track, { roughness: 1 });
     this.trackGroup = new T.Group();
     s.add(this.trackGroup);
 
-    this.pebbles = new T.InstancedMesh(pebbleGeo, toon({ color: '#a8875a' }), 420);
+    this.pebbles = new T.InstancedMesh(new T.DodecahedronGeometry(1.6, 0), MAT.pebble, 420);
     this.pebbles.frustumCulled = false;
     this.pebbles.receiveShadow = true;
     s.add(this.pebbles);
 
-    this.posts = new T.InstancedMesh(merge([box(3, 14, 3, 0, 7, 0, '#8a6a45'), box(5, 3, 5, 0, 15, 0, '#e4572e')]), VERTEX_TOON, 24);
-    this.posts.frustumCulled = false;
-    this.posts.castShadow = true;
-    s.add(this.posts);
+    const postGeo = T.mergeGeometries([new T.CylinderGeometry(1.4, 1.6, 16, 8).translate(0, 8, 0)]);
+    this.posts = new T.InstancedMesh(postGeo, MAT.post, 24);
+    this.postTops = new T.InstancedMesh(new T.SphereGeometry(2.6, 10, 8).translate(0, 17, 0), MAT.postTop, 24);
+    for (const m of [this.posts, this.postTops]) { m.frustumCulled = false; m.castShadow = true; s.add(m); }
 
     this.mesas = [];
-    for (let i = 0; i < 16; i++) { const m = new T.Mesh(mesaGeometry(i % 6), VERTEX_TOON); this.mesas.push(m); s.add(m); }
+    for (let i = 0; i < 16; i++) { const m = mesaGroup(i % 8); this.mesas.push(m); s.add(m); }
     this.decor = [];
-    for (let i = 0; i < 26; i++) { const m = new T.Mesh(cactusGeometry(i % 2 === 0, 1 + (i % 3), i % 5), VERTEX_TOON); m.castShadow = true; this.decor.push(m); s.add(m); }
+    for (let i = 0; i < 10; i++) { const m = uprightCactus(i * 13 + 5); this.decor.push(m); s.add(m); }
     this.clouds = [];
-    const cloudMat = new T.MeshBasicMaterial({ color: '#ffffff', fog: false, transparent: true, opacity: 0.95 });
-    for (let i = 0; i < 12; i++) { const m = new T.Mesh(cloudGeo, cloudMat); this.clouds.push(m); s.add(m); }
-    this.cloudMat = cloudMat;
+    for (let i = 0; i < 12; i++) { const m = cloud(i * 7 + 1); this.clouds.push(m); s.add(m); }
 
-    this.sunDisc = new T.Mesh(new T.BoxGeometry(70, 70, 1), new T.MeshBasicMaterial({ color: '#ffd666', fog: false }));
-    this.moonDisc = new T.Mesh(new T.BoxGeometry(56, 56, 1), new T.MeshBasicMaterial({ color: '#f5f0d7', fog: false, transparent: true }));
+    this.sunDisc = new T.Mesh(new T.CircleGeometry(48, 32), new T.MeshBasicMaterial({ color: '#ffe08a', fog: false, toneMapped: false }));
+    this.moonDisc = new T.Mesh(new T.CircleGeometry(36, 32), new T.MeshBasicMaterial({ color: '#f5f0d7', fog: false, toneMapped: false }));
     s.add(this.sunDisc, this.moonDisc);
-    const starPos = new Float32Array(260 * 3);
-    for (let i = 0; i < 260; i++) {
-      starPos[i * 3] = (hash(i * 7) - 0.5) * 7000;
-      starPos[i * 3 + 1] = 250 + hash(i * 11) * 1800;
-      starPos[i * 3 + 2] = -2400;
+    const starPos = new Float32Array(300 * 3);
+    for (let i = 0; i < 300; i++) {
+      starPos[i * 3] = (hash(i * 7) - 0.5) * 8000;
+      starPos[i * 3 + 1] = 250 + hash(i * 11) * 2000;
+      starPos[i * 3 + 2] = -2800;
     }
     const sg = new T.BufferGeometry();
     sg.setAttribute('position', new T.BufferAttribute(starPos, 3));
-    this.starMat = new T.PointsMaterial({ color: '#ffffff', size: 2, sizeAttenuation: false, fog: false, transparent: true, opacity: 0 });
+    this.starMat = new T.PointsMaterial({ color: '#ffffff', size: 2.2, sizeAttenuation: false, fog: false, transparent: true, opacity: 0 });
     this.stars = new T.Points(sg, this.starMat);
     s.add(this.stars);
     this.tmp = new T.Object3D();
@@ -384,25 +438,26 @@ class Renderer {
   resize() {
     const rect = this.canvas.getBoundingClientRect();
     const cssW = Math.max(1, rect.width), cssH = Math.max(1, rect.height);
-    // Chunky pixels: about 200 rows of "art pixels" whatever the screen.
-    this.pixel = Math.max(2, Math.round(cssH / 200));
-    this.px.setSize(cssW / this.pixel, cssH / this.pixel);
+    const r = dpr();
+    this.gl.setPixelRatio(r);
+    this.gl.setSize(cssW, cssH, false);
     this.camera.aspect = cssW / cssH;
     this.camera.updateProjectionMatrix();
-    // The HUD uses its own, finer pixel grid so text stays readable.
-    this.hudScale = 2;
-    this.hud.width = Math.round(cssW / this.hudScale);
-    this.hud.height = Math.round(cssH / this.hudScale);
+    // The HUD is drawn at full device resolution, in "HUD units" of ui CSS px each.
+    this.ui = cssH > 520 ? 1.5 : cssH > 360 ? 1.2 : 1;
+    this.hud.width = Math.round(cssW * r);
+    this.hud.height = Math.round(cssH * r);
     this.hud.style.width = cssW + 'px';
     this.hud.style.height = cssH + 'px';
-    this.w = this.hud.width;
-    this.h = this.hud.height;
+    this.hudK = r * this.ui;
+    this.w = cssW / this.ui;
+    this.h = cssH / this.ui;
   }
 
   reset(view) {
     for (const a of this.actors.values()) { this.scene.remove(a.root); a.dispose(); }
     this.actors.clear();
-    for (const o of this.obs.values()) for (const m of o) this.scene.remove(m);
+    for (const m of this.obs.values()) this.scene.remove(m);
     this.obs.clear();
     this.world = view.world;
     // You race in the front lane; everyone else lines up behind.
@@ -417,10 +472,9 @@ class Renderer {
       this.scene.add(a.root);
     });
     this.trackGroup.clear();
-    this.stripGeo = this.stripGeo || new T.BoxGeometry(9000, 0.6, 28);
+    this.stripGeo = this.stripGeo || new T.BoxGeometry(10000, 0.6, 28);
     for (let i = 0; i < this.lanes; i++) {
-      const strip = new T.Mesh(this.stripGeo, this.trackMat);
-      strip.position.set(1000, 0.3, -i * this.gap);
+      const strip = mesh(this.stripGeo, this.trackMat, 1000, 0.3, -i * this.gap);
       strip.receiveShadow = true;
       this.trackGroup.add(strip);
     }
@@ -440,7 +494,6 @@ class Renderer {
 
     this.paintSky(night);
 
-    // Dinos
     const ctx = { dt, speed: world.speed, countdown: view.countdown };
     const me = view.players.find((p) => p.me) || view.players[0];
     for (const p of view.players) {
@@ -453,38 +506,38 @@ class Renderer {
       a.update(p, ctx);
     }
 
-    // Obstacles, repeated in every lane (everyone races the same course).
+    // Obstacles: one shared sleeping cactus per obstacle, spanning every lane.
     const seen = new Set();
+    this.zzz = [];
     for (const o of world.course.obstacles) {
       const sx = o.x - W;
-      if (sx > 1500) break;
+      if (sx > 1600) break;
       if (sx + o.w < -500) continue;
       seen.add(o.id);
-      let meshes = this.obs.get(o.id);
-      if (!meshes) {
-        meshes = [];
-        for (let i = 0; i < this.lanes; i++) {
-          const m = o.type === 'bird' ? makeBird() : new T.Mesh(cactusGeometry(o.large, o.n, o.v % 6), VERTEX_TOON);
-          if (o.type !== 'bird') m.castShadow = true;
-          m.position.z = -i * this.gap;
-          meshes.push(m);
-          this.scene.add(m);
+      let m = this.obs.get(o.id);
+      if (!m) {
+        m = o.type === 'bird' ? makeCarriedCactus(o, this.lanes, this.gap) : makeSleepingCactus(o, this.lanes, this.gap);
+        this.obs.set(o.id, m);
+        this.scene.add(m);
+      }
+      m.position.x = sx;
+      m.position.y = o.type === 'bird' ? o.y : 0;
+      if (m.userData.birds) {
+        const flap = Math.sin(now / 90 + o.id);
+        for (const b of m.userData.birds) {
+          b.userData.wings[0].rotation.x = flap * 0.8;
+          b.userData.wings[1].rotation.x = -flap * 0.8;
+          b.position.y = o.h + 18 + flap * 1.5;
         }
-        this.obs.set(o.id, meshes);
       }
-      const flap = Math.sin(world.tick / 4 + o.id);
-      for (const m of meshes) {
-        m.position.x = sx;
-        m.position.y = o.type === 'bird' ? o.y + 2 : 0;
-        if (m.userData.wings) { m.userData.wings[0].rotation.x = flap * 0.9; m.userData.wings[1].rotation.x = -flap * 0.9; }
-      }
+      if (sx > -60 && sx < 1100) this.zzz.push({ x: sx + o.w / 2, y: m.position.y + (o.type === 'bird' ? o.h : o.h * 0.45) + 4, z: m.userData.faceZ, id: o.id });
     }
-    for (const [id, meshes] of this.obs) if (!seen.has(id)) { for (const m of meshes) this.scene.remove(m); this.obs.delete(id); }
+    for (const [id, m] of this.obs) if (!seen.has(id)) { this.scene.remove(m); this.obs.delete(id); }
 
     this.layoutScenery(W, back);
     this.moveCamera(me, world, dt, back);
-    this.px.render(this.scene, this.camera);
-    this.drawHud(view, night, me);
+    this.gl.render(this.scene, this.camera);
+    this.drawHud(view, night, me, now);
   }
 
   paintSky(night) {
@@ -496,9 +549,9 @@ class Renderer {
     this.hemi.intensity = lerp(DAY.hemi, NIGHT.hemi, night);
     this.sun.color.set(DAY.sunCol).lerp(col(NIGHT.sunCol), night);
     this.sun.intensity = lerp(DAY.sun, NIGHT.sun, night);
-    this.ground.material.color.set(DAY.ground).lerp(col(NIGHT.ground), night);
+    this.groundMat.color.set(DAY.ground).lerp(col(NIGHT.ground), night);
     this.trackMat.color.set(DAY.track).lerp(col(NIGHT.track), night);
-    this.cloudMat.opacity = lerp(0.95, 0.25, night);
+    cloudMat.opacity = lerp(0.95, 0.2, night);
     this.starMat.opacity = night;
     this.sunDisc.visible = night < 0.5;
     this.moonDisc.visible = night >= 0.5;
@@ -506,17 +559,17 @@ class Renderer {
 
   layoutScenery(W, back) {
     const t = this.tmp;
-    // Pebbles: fixed to the ground, so they scroll at full speed and sell the motion.
+    // Pebbles are fixed to the ground, so they scroll at full speed and sell the motion.
     let n = 0;
-    const seg = 22, k0 = Math.floor((W - 400) / seg), k1 = Math.floor((W + 1500) / seg);
+    const seg = 22, k0 = Math.floor((W - 400) / seg), k1 = Math.floor((W + 1600) / seg);
     for (let k = k0; k <= k1 && n < 420; k++) {
       for (let j = 0; j < 4 && n < 420; j++) {
         const r = hash(k * 13 + j * 101);
-        if (r < 0.45) continue;
-        t.position.set(k * seg - W + hash(k * 7 + j) * seg, 0.8, 30 - hash(k * 3 + j * 17) * (-back + 140));
-        t.rotation.set(0, r * 3, 0);
-        const sc = r > 0.92 ? 2.2 : 1;
-        t.scale.set(sc, sc, sc);
+        if (r < 0.5) continue;
+        t.position.set(k * seg - W + hash(k * 7 + j) * seg, 0.6, 30 - hash(k * 3 + j * 17) * (-back + 140));
+        t.rotation.set(r * 2, r * 3, 0);
+        const sc = r > 0.93 ? 2.2 : 1;
+        t.scale.set(sc, sc * 0.6, sc);
         t.updateMatrix();
         this.pebbles.setMatrixAt(n++, t.matrix);
       }
@@ -525,33 +578,33 @@ class Renderer {
     this.pebbles.instanceMatrix.needsUpdate = true;
     // Distance posts along the front edge, every 100 points of score.
     n = 0;
-    const pk0 = Math.floor((W - 300) / 1000), pk1 = Math.floor((W + 1500) / 1000);
-    for (let k = pk0; k <= pk1 && n < 24; k++) {
-      t.position.set(k * 1000 - W, 0, 22);
+    for (let k = Math.floor((W - 300) / 1000); k <= Math.floor((W + 1600) / 1000) && n < 24; k++) {
+      t.position.set(k * 1000 - W, 0, 26);
       t.rotation.set(0, 0, 0); t.scale.set(1, 1, 1);
       t.updateMatrix();
-      this.posts.setMatrixAt(n++, t.matrix);
+      this.posts.setMatrixAt(n, t.matrix);
+      this.postTops.setMatrixAt(n++, t.matrix);
     }
-    this.posts.count = n;
-    this.posts.instanceMatrix.needsUpdate = true;
-    // Background cacti between the lanes and the mesas.
+    this.posts.count = this.postTops.count = n;
+    this.posts.instanceMatrix.needsUpdate = this.postTops.instanceMatrix.needsUpdate = true;
+    // A few upright cacti well behind the track.
     this.decor.forEach((m, i) => {
-      const segD = 140, k = Math.floor((W - 500) / segD) + i;
-      m.visible = hash(k * 5 + 1) > 0.35;
-      m.position.set(k * segD - W + hash(k) * 80, 0, back - 50 - hash(k * 9) * 320);
-      m.rotation.y = hash(k * 2) > 0.5 ? 0 : Math.PI;
+      const segD = 260, k = Math.floor((W - 600) / segD) + i;
+      m.visible = hash(k * 5 + 1) > 0.4;
+      m.position.set(k * segD - W + hash(k) * 120, 0, back - 90 - hash(k * 9) * 380);
+      m.rotation.y = hash(k * 2) * 6;
     });
-    // Mesas far back: real 3D parallax does the rest.
+    // Rocks far back: real 3D parallax does the rest.
     this.mesas.forEach((m, i) => {
       const segM = 360, k = Math.floor((W - 1600) / segM) + i;
       m.visible = hash(k * 3 + 7) > 0.3;
-      m.position.set(k * segM - W + hash(k * 11) * 160, 0, back - 520 - hash(k * 5) * 700);
+      m.position.set(k * segM - W + hash(k * 11) * 160, 0, back - 560 - hash(k * 5) * 800);
     });
     // Clouds drift a little slower than the ground.
     this.clouds.forEach((m, i) => {
       const segC = 420, off = W * 0.6, k = Math.floor((off - 1200) / segC) + i;
       m.visible = hash(k * 7 + 3) > 0.4;
-      m.position.set(k * segC - off + hash(k) * 200, 300 + hash(k * 5) * 240, back - 700 - hash(k * 13) * 500);
+      m.position.set(k * segC - off + hash(k) * 200, 320 + hash(k * 5) * 260, back - 800 - hash(k * 13) * 600);
     });
   }
 
@@ -573,23 +626,23 @@ class Renderer {
     const focus = new T.Vector3(C.DINO_X + 230, 48 + c.y * 0.5 - c.duck * 6, -depth * 0.4);
     const dist = 400 + depth * 0.5 - fast * 30;
     const yaw = -0.1 + c.lean - c.y * 0.0012;                           // view slightly from behind the dinos
-    const pitch = 0.36 + depth * 0.0004 - c.y * 0.0012 - c.duck * 0.05; // tilt shifts as you jump and duck
+    const pitch = 0.27 + depth * 0.0004 - c.y * 0.0012 - c.duck * 0.05; // tilt shifts as you jump and duck
     const cam = this.camera;
     cam.position.set(
       focus.x + Math.sin(yaw) * Math.cos(pitch) * dist,
       focus.y + Math.sin(pitch) * dist,
       focus.z + Math.cos(yaw) * Math.cos(pitch) * dist,
     );
-    if (c.shake > 0) cam.position.x += (Math.random() - 0.5) * 10 * c.shake, cam.position.y += (Math.random() - 0.5) * 8 * c.shake;
+    if (c.shake > 0) { cam.position.x += (Math.random() - 0.5) * 10 * c.shake; cam.position.y += (Math.random() - 0.5) * 8 * c.shake; }
     cam.fov = c.fov;
     cam.updateProjectionMatrix();
     cam.lookAt(focus);
 
     // Keep the shadow box and the sky dressing around the action.
-    this.sun.position.set(focus.x - 260, 520, focus.z + 380);
+    this.sun.position.set(focus.x - 300, 560, focus.z + 420);
     this.sun.target.position.copy(focus);
-    this.sunDisc.position.set(cam.position.x + 900, 900, -2300);
-    this.moonDisc.position.set(cam.position.x + 900, 900, -2300);
+    this.sunDisc.position.set(cam.position.x + 1000, 1050, -2700);
+    this.moonDisc.position.copy(this.sunDisc.position);
     this.sunDisc.lookAt(cam.position);
     this.moonDisc.lookAt(cam.position);
     this.stars.position.x = cam.position.x;
@@ -600,21 +653,46 @@ class Renderer {
     return { x: (v.x * 0.5 + 0.5) * this.w, y: (-v.y * 0.5 + 0.5) * this.h, behind: v.z > 1 };
   }
 
-  drawHud(view, night, me) {
+  drawHud(view, night, me, now) {
     const ctx = this.hctx, W = this.w, H = this.h;
-    ctx.clearRect(0, 0, W, H);
-    ctx.imageSmoothingEnabled = false;
-    const ink = '#fff8e7', shadow = '#2a1f14';
-    const text = (s, x, y, size = 8, color = ink, align = 'left') => {
-      ctx.font = `${size}px "Press Start 2P", monospace`;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.hud.width, this.hud.height);
+    ctx.setTransform(this.hudK, 0, 0, this.hudK, 0, 0);
+    const ink = '#fffaf0', deep = '#3a2512';
+    // Chunky extruded "3D" lettering.
+    const text = (s, x, y, size = 12, color = ink, align = 'left', depth = 0) => {
+      ctx.font = `800 ${size}px ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif`;
       ctx.textAlign = align;
       ctx.textBaseline = 'top';
-      const o = Math.max(1, size / 8);
-      ctx.fillStyle = shadow;
-      ctx.fillText(s, Math.round(x + o), Math.round(y + o));
+      const d = depth || Math.max(1, size / 12);
+      ctx.fillStyle = deep;
+      for (let i = d; i > 0; i -= 0.5) ctx.fillText(s, x + i * 0.6, y + i);
+      ctx.lineWidth = Math.max(2, size / 7);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = deep;
+      ctx.strokeText(s, x, y);
       ctx.fillStyle = color;
-      ctx.fillText(s, Math.round(x), Math.round(y));
+      ctx.fillText(s, x, y);
     };
+    const pill = (x, y, w, h, fill) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, h / 2);
+      ctx.fill();
+    };
+
+    // Sleeping cacti snore.
+    ctx.globalAlpha = 0.85;
+    for (const z of this.zzz || []) {
+      const s = this.project(z.x, z.y, z.z);
+      if (s.behind || s.x < 0 || s.x > W) continue;
+      for (let i = 0; i < 3; i++) {
+        const ph = ((now / 1400 + i / 3 + z.id * 0.17) % 1);
+        ctx.globalAlpha = 0.9 * Math.sin(ph * Math.PI);
+        text('z', s.x + 6 + ph * 16 + i * 2, s.y - 6 - ph * 22, 8 + ph * 7, '#e8f6ff', 'left', 1);
+      }
+    }
+    ctx.globalAlpha = 1;
 
     // Name tags over each dino, front lanes first; a tag that would cover another is skipped.
     const placed = [];
@@ -624,46 +702,54 @@ class Renderer {
       if (!a || !a.root.visible || p.gone) continue;
       const s = this.project(a.root.position.x + a.len * 0.6, a.root.position.y + a.height * a.body.scale.y + 4, a.root.position.z);
       if (s.behind || s.x < 0 || s.x > W) continue;
-      const label = p.me ? 'YOU' : p.name.replace(/^🤖 /, '');
-      const tw = Math.min(label.length, 10) * 8 + 6;
-      const r = { x: s.x - tw / 2, y: s.y - 12, w: tw, h: 12 };
+      const label = p.me ? 'YOU' : p.name.replace(/^🤖 /, '').slice(0, 10);
+      ctx.font = '800 10px system-ui, sans-serif';
+      const tw = ctx.measureText(label).width + 14;
+      const r = { x: s.x - tw / 2, y: s.y - 17, w: tw, h: 15 };
       if (placed.some((q) => r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y)) continue;
       placed.push(r);
       ctx.globalAlpha = p.alive ? 1 : 0.5;
-      ctx.fillStyle = shadow;
-      ctx.fillRect(Math.round(s.x - tw / 2), Math.round(s.y - 12), tw, 12);
-      ctx.fillStyle = p.color;
-      ctx.fillRect(Math.round(s.x - tw / 2), Math.round(s.y - 12), tw, 2);
-      text(label.slice(0, 10), s.x, s.y - 9, 8, p.me ? '#ffe36e' : ink, 'center');
-      if (p.me) { ctx.fillStyle = '#ffe36e'; ctx.fillRect(Math.round(s.x - 2), Math.round(s.y), 4, 3); }
+      pill(r.x, r.y + 2, r.w, r.h, 'rgba(0,0,0,.35)');
+      pill(r.x, r.y, r.w, r.h, p.me ? '#ffd23f' : p.color);
+      ctx.fillStyle = p.me ? deep : '#fff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, s.x, r.y + r.h / 2 + 0.5);
+      ctx.beginPath();
+      ctx.moveTo(s.x - 4, r.y + r.h); ctx.lineTo(s.x + 4, r.y + r.h); ctx.lineTo(s.x, r.y + r.h + 5);
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
 
     // Score
     const score = me && me.me ? me.score : view.world.score;
     const pad = (n) => String(n).padStart(5, '0');
-    text(pad(score), W - 8, 8, 16, ink, 'right');
-    text('HI ' + pad(Math.max(view.hi || 0, me && me.me && me.alive ? score : 0)), W - 8, 28, 8, '#ffd27a', 'right');
+    text(pad(score), W - 12, 10, 24, ink, 'right', 3);
+    text('HI ' + pad(Math.max(view.hi || 0, me && me.me && me.alive ? score : 0)), W - 12, 40, 11, '#ffd27a', 'right');
 
     // Live standings
     if (view.players.length > 1) {
       let list = view.players.filter((p) => !p.gone).sort((a, b) => (b.alive - a.alive) || (b.score - a.score));
       // Short screens: the top three plus you, so the board doesn't cover the pack.
-      if (H < 260 && list.length > 4) list = list.filter((p, i) => i < 3 || p.me);
-      const rowH = 11, boxW = 120, boxH = 6 + list.length * rowH;
-      ctx.fillStyle = night > 0.5 ? 'rgba(10,12,30,0.6)' : 'rgba(42,31,20,0.55)';
-      ctx.fillRect(6, 6, boxW, boxH);
-      ctx.fillStyle = shadow;
-      ctx.fillRect(6, 6 + boxH, boxW, 2);
+      if (H < 300 && list.length > 4) list = list.filter((p, i) => i < 3 || p.me);
+      const rowH = 15, boxW = 138, boxH = 8 + list.length * rowH;
+      ctx.fillStyle = 'rgba(0,0,0,.22)';
+      ctx.beginPath(); ctx.roundRect(9, 11, boxW, boxH, 10); ctx.fill();
+      ctx.fillStyle = night > 0.5 ? 'rgba(20,22,48,.78)' : 'rgba(58,37,18,.62)';
+      ctx.beginPath(); ctx.roundRect(8, 8, boxW, boxH, 10); ctx.fill();
       list.forEach((p, i) => {
-        const y = 10 + i * rowH;
+        const y = 12 + i * rowH;
         ctx.globalAlpha = p.alive ? 1 : 0.45;
         ctx.fillStyle = p.color;
-        ctx.fillRect(10, y, 7, 7);
+        ctx.beginPath(); ctx.arc(19, y + 6, 4.5, 0, 7); ctx.fill();
         let name = p.name.replace(/^🤖 /, '');
-        if (name.length > 8) name = name.slice(0, 7) + '.';
-        text(name, 21, y, 8, p.me ? '#ffe36e' : ink);
-        text(p.alive ? String(p.score) : 'X' + p.score, 6 + boxW - 4, y, 8, ink, 'right');
+        if (name.length > 11) name = name.slice(0, 10) + '…';
+        ctx.font = `${p.me ? 800 : 600} 11px system-ui, sans-serif`;
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillStyle = p.me ? '#ffd23f' : ink;
+        ctx.fillText(name, 29, y);
+        ctx.textAlign = 'right';
+        ctx.fillText(p.alive ? String(p.score) : '✕ ' + p.score, 8 + boxW - 8, y);
       });
       ctx.globalAlpha = 1;
     }
@@ -671,33 +757,33 @@ class Renderer {
     // Countdown / banners
     if (view.countdown > 0) {
       const n = Math.ceil(view.countdown / 1000);
-      text(n > 3 ? 'READY' : String(n), W / 2, H * 0.22, 32, '#ffe36e', 'center');
-      text('JUMP: SPACE / UP / TAP', W / 2, H * 0.22 + 44, 8, ink, 'center');
-      text('DUCK: DOWN / HOLD DUCK', W / 2, H * 0.22 + 56, 8, ink, 'center');
+      text(n > 3 ? 'Ready' : String(n), W / 2, H * 0.2, 46, '#ffd23f', 'center', 5);
+      text('Jump: Space / ↑ / tap   ·   Duck: ↓ / hold DUCK', W / 2, H * 0.2 + 58, 11, ink, 'center');
     } else if (view.countdown > -700) {
-      text('GO!', W / 2, H * 0.22, 32, '#7dff8a', 'center');
+      text('GO!', W / 2, H * 0.2, 46, '#7dff8a', 'center', 5);
     }
     if (view.banner) {
-      text(view.banner.toUpperCase(), W / 2, H * 0.3, 16, '#ffe36e', 'center');
-      if (view.subBanner) text(view.subBanner.toUpperCase(), W / 2, H * 0.3 + 24, 8, ink, 'center');
+      text(view.banner, W / 2, H * 0.28, 22, '#ffd23f', 'center', 3);
+      if (view.subBanner) text(view.subBanner, W / 2, H * 0.28 + 30, 11, ink, 'center');
     }
   }
 }
 
 // ---------------------------------------------------------------- avatar previews
-// One small offscreen pipeline renders the picker thumbnails and the spinning preview.
+// One small offscreen renderer draws the picker thumbnails and the spinning preview.
 const preview = {
-  pipe: null, scene: null, camera: null, actors: new Map(), thumbs: new Map(), live: null, liveId: null, liveCtx: null,
+  gl: null, scene: null, camera: null, actors: new Map(), thumbs: new Map(), live: null, liveId: null,
   init() {
-    const canvas = document.createElement('canvas');
-    this.pipe = new PixelPipeline(canvas, { alpha: true });
-    this.pipe.post.uniforms.levels.value = 18;
+    this.gl = makeRenderer(document.createElement('canvas'), true);
     this.scene = new T.Scene();
-    this.scene.add(new T.HemisphereLight('#fff6e0', '#8a6a45', 2.2));
-    const d = new T.DirectionalLight('#ffffff', 2.2);
+    this.scene.add(new T.HemisphereLight('#fff6e0', '#8a6a45', 1.6));
+    const d = new T.DirectionalLight('#ffffff', 2.6);
     d.position.set(-60, 120, 140);
     this.scene.add(d);
-    this.camera = new T.PerspectiveCamera(30, 1, 10, 1000);
+    const rim = new T.DirectionalLight('#bfe3ff', 1.2);
+    rim.position.set(80, 60, -120);
+    this.scene.add(rim);
+    this.camera = new T.PerspectiveCamera(30, 1, 5, 1000);
   },
   actor(id) {
     if (!this.actors.has(id)) {
@@ -716,19 +802,20 @@ const preview = {
     if (!a.frame) {
       a.root.updateMatrixWorld(true);
       const bb = new T.Box3().setFromObject(a.root, true);
-      const size = bb.getSize(new T.Vector3());
-      a.frame = { c: bb.getCenter(new T.Vector3()), r: Math.max(size.x * 0.95, size.y * 1.25, 30) * 1.9 };
+      const s = bb.getSize(new T.Vector3());
+      a.frame = { c: bb.getCenter(new T.Vector3()), r: Math.max(s.x * 0.95, s.y * 1.25, 30) * 1.9 };
     }
     const { c, r } = a.frame;
     this.camera.position.set(c.x + Math.sin(angle) * r, c.y + r * 0.3, c.z + Math.cos(angle) * r);
     this.camera.lookAt(c);
-    this.pipe.setSize(size, size);
-    this.pipe.render(this.scene, this.camera);
+    this.gl.setPixelRatio(1);
+    this.gl.setSize(size, size, false);
+    this.gl.render(this.scene, this.camera);
     this.scene.remove(a.root);
-    return this.pipe.renderer.domElement;
+    return this.gl.domElement;
   },
   makeThumbs() {
-    for (const av of C.AVATARS) this.thumbs.set(av.id, this.shot(av.id, 0.75, 0.4, 64).toDataURL());
+    for (const av of C.AVATARS) this.thumbs.set(av.id, this.shot(av.id, 0.75, 0.4, 192).toDataURL());
   },
 };
 
@@ -740,18 +827,18 @@ function tickPreview(now) {
   const dt = Math.min(0.1, (now - liveLast) / 1000 || 0);
   liveLast = now;
   liveAngle += dt * 0.9;
-  const src = preview.shot(preview.liveId, liveAngle, dt, 72);
+  const size = Math.round(target.clientWidth * dpr()) || 288;
+  if (target.width !== size) { target.width = size; target.height = size; }
+  const src = preview.shot(preview.liveId, liveAngle, dt, size);
   const c = target.getContext('2d');
-  c.imageSmoothingEnabled = false;
-  c.clearRect(0, 0, target.width, target.height);
-  c.drawImage(src, 0, 0, target.width, target.height);
+  c.clearRect(0, 0, size, size);
+  c.drawImage(src, 0, 0, size, size);
 }
 
 async function loadAssets() {
   const names = [...new Set(C.AVATARS.map((a) => a.model))];
   const results = await Promise.allSettled(names.map(loadModel));
   results.forEach((r, i) => { if (r.status === 'rejected') console.warn('model failed to load', names[i], r.reason); });
-  try { await document.fonts.load('8px "Press Start 2P"'); } catch {}
   preview.init();
   preview.makeThumbs();
   assetsReady = true;
