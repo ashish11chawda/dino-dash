@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: dino-dash
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /health

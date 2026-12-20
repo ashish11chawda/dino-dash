@@ -1,0 +1,598 @@
+// Dino Dash — UI, networking and the per-race session.
+(() => {
+  'use strict';
+  const C = window.DinoCore;
+  const R = window.DinoRender;
+  const $ = (s) => document.querySelector(s);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('dd.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem('dd.' + k, JSON.stringify(v)); } catch {} },
+  };
+
+  // ---------------- sound ----------------
+  const Sound = {
+    ctx: null,
+    muted: store.get('muted', false),
+    init() {
+      if (!this.ctx) { const A = window.AudioContext || window.webkitAudioContext; if (A) this.ctx = new A(); }
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+    },
+    beep(f1, f2, dur, type = 'square', vol = 0.05) {
+      if (this.muted || !this.ctx) return;
+      const t = this.ctx.currentTime, o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f1, t);
+      o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(this.ctx.destination);
+      o.start(t); o.stop(t + dur + 0.02);
+    },
+    jump() { this.beep(520, 900, 0.09); },
+    die() { this.beep(320, 55, 0.4, 'sawtooth', 0.06); },
+    point() { this.beep(880, 1320, 0.12, 'triangle', 0.05); },
+    count() { this.beep(440, 440, 0.09, 'triangle', 0.05); },
+    go() { this.beep(660, 1100, 0.2, 'triangle', 0.06); },
+  };
+
+  // ---------------- small UI helpers ----------------
+  function show(id) {
+    for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
+    state.screen = id;
+    if (id === 'game') requestAnimationFrame(layoutStage);
+  }
+  let toastTimer;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+  function fillSelect(sel, from, to, value, label = (n) => String(n)) {
+    sel.innerHTML = '';
+    for (let n = from; n <= to; n++) {
+      const o = el('option', null, label(n)); o.value = n; if (n === value) o.selected = true; sel.append(o);
+    }
+  }
+  const myName = () => ($('#name').value.trim() || 'Player').slice(0, 16);
+
+  const state = {
+    screen: 'home',
+    room: null,
+    roomCode: null,
+    session: null,
+    pendingJoin: (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 4) || null,
+  };
+
+  // ---------------- networking ----------------
+  const Net = {
+    ws: null, id: null, offset: 0, bestRtt: Infinity, retry: 0, pingTimer: null, connected: false,
+    url() { return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'; },
+    connect() {
+      if (location.protocol === 'file:') return setStatus('off');
+      let ws;
+      try { ws = new WebSocket(this.url()); } catch { return this.later(); }
+      this.ws = ws;
+      setStatus('connecting');
+      ws.onopen = () => { this.retry = 0; };
+      ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } (handlers[m.t] || (() => {}))(m); };
+      ws.onclose = () => {
+        const was = this.connected;
+        this.connected = false; this.id = null;
+        clearInterval(this.pingTimer);
+        setStatus('off');
+        if (was && state.session && state.session.mode === 'net' && !state.session.over) {
+          state.session.over = true;
+          toast('Connection lost — trying to get you back in…');
+        }
+        if (was && (state.screen === 'lobby' || (state.screen === 'game' && state.session?.mode === 'net'))) show('home');
+        this.later();
+      };
+    },
+    later() { setTimeout(() => this.connect(), Math.min(10000, 800 * 2 ** this.retry++)); },
+    send(m) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(m)); },
+    now() { return Date.now() + this.offset; },
+    ping() { this.send({ t: 'ping', c: Date.now() }); },
+  };
+
+  function setStatus(s) {
+    const p = $('#net-status');
+    p.className = 'pill ' + (s === 'on' ? 'on' : s === 'off' ? 'off' : '');
+    p.textContent = s === 'on' ? 'online' : s === 'off' ? (navigator.onLine ? 'server unreachable' : 'offline') : 'connecting…';
+    document.body.classList.toggle('offline', s !== 'on');
+  }
+
+  const handlers = {
+    welcome(m) {
+      Net.id = m.id;
+      Net.connected = true;
+      Net.offset = m.now - Date.now();
+      Net.bestRtt = Infinity;
+      setStatus('on');
+      Net.send({ t: 'hello', name: myName() });
+      // Quick burst of pings to settle the clock, then a slow trickle.
+      for (let i = 0; i < 6; i++) setTimeout(() => Net.ping(), 150 * i);
+      clearInterval(Net.pingTimer);
+      Net.pingTimer = setInterval(() => Net.ping(), 4000);
+      const code = state.pendingJoin || state.roomCode;
+      state.pendingJoin = null;
+      if (code) Net.send({ t: 'join', code });
+      Net.send({ t: 'rooms' });
+    },
+    pong(m) {
+      const rtt = Date.now() - m.c;
+      Net.bestRtt *= 1.05; // let it drift so a changing network can win again
+      if (rtt <= Net.bestRtt) { Net.bestRtt = rtt; Net.offset = m.s + rtt / 2 - Date.now(); }
+    },
+    rooms(m) { renderRoomList(m.rooms); },
+    room(m) {
+      const first = !state.room || state.room.code !== m.code;
+      state.room = m;
+      state.roomCode = m.code;
+      history.replaceState(null, '', '/?room=' + m.code);
+      renderLobby();
+      if (first || state.screen === 'home') show('lobby');
+    },
+    start(m) {
+      $('#results').hidden = true;
+      startSession({
+        mode: 'net', seed: m.seed, startAt: m.startAt, entrants: m.entrants, meId: Net.id,
+        spectate: !!m.spectate, botLevel: m.botLevel,
+      });
+    },
+    snap(m) { if (state.session && state.session.mode === 'net') state.session.onSnap(m); },
+    died(m) { if (state.session && state.session.mode === 'net') state.session.onDied(m); },
+    results(m) { if (state.session && state.session.mode === 'net') state.session.finish(m.ranking); },
+    error(m) {
+      toast(m.msg);
+      if (!state.room) history.replaceState(null, '', '/');
+    },
+    left() { leftRoom(); },
+    kicked() { leftRoom(); toast('The host removed you from the room.'); },
+  };
+
+  function leftRoom() {
+    state.room = null;
+    state.roomCode = null;
+    history.replaceState(null, '', '/');
+    if (state.session && state.session.mode === 'net') endSession();
+    show('home');
+    Net.send({ t: 'rooms' });
+  }
+
+  // ---------------- home ----------------
+  function renderRoomList(list) {
+    const ul = $('#room-list');
+    ul.innerHTML = '';
+    if (!list.length) { ul.append(el('li', 'muted', 'No public rooms right now. Create one!')); return; }
+    for (const r of list) {
+      const li = el('li');
+      const info = el('div', 'info');
+      info.append(el('b', null, r.name));
+      const bots = r.bots ? ` · ${r.bots} computer` : '';
+      info.append(el('span', 'muted small', `${r.code} · ${r.players}/${r.max} players${bots}${r.phase === 'playing' ? ' · racing' : ''}`));
+      const btn = el('button', 'btn small', r.players >= r.max ? 'Full' : 'Join');
+      btn.disabled = r.players >= r.max;
+      btn.onclick = () => joinCode(r.code);
+      li.append(info, btn);
+      ul.append(li);
+    }
+  }
+
+  function joinCode(code) {
+    code = (code || '').trim().toUpperCase();
+    if (code.length !== 4) return toast('Room codes are 4 letters.');
+    saveName();
+    Net.send({ t: 'join', code });
+  }
+
+  function saveName() {
+    store.set('name', myName());
+    Net.send({ t: 'hello', name: myName() });
+  }
+
+  // ---------------- lobby ----------------
+  function renderLobby() {
+    const r = state.room;
+    if (!r) return;
+    const isHost = r.hostId === Net.id;
+    $('#l-name').textContent = r.name;
+    $('#l-code').textContent = r.code;
+    const ul = $('#l-members');
+    ul.innerHTML = '';
+    for (const m of r.members) {
+      const li = el('li');
+      const dot = el('span', 'dot'); dot.style.background = m.color;
+      li.append(dot, el('span', 'nm', m.name));
+      if (m.wins) li.append(el('span', 'badge', `🏆 ${m.wins}`));
+      if (m.id === r.hostId) li.append(el('span', 'badge host', 'host'));
+      if (m.id === Net.id) li.append(el('span', 'badge you', 'you'));
+      if (m.bot) li.append(el('span', 'badge', r.settings.botLevel));
+      if (isHost && !m.bot && m.id !== Net.id) {
+        const k = el('button', 'kick', 'remove');
+        k.onclick = () => Net.send({ t: 'kick', id: m.id });
+        li.append(k);
+      }
+      ul.append(li);
+    }
+    const empty = r.settings.maxPlayers - r.members.length;
+    for (let i = 0; i < empty; i++) {
+      const li = el('li', 'empty');
+      li.append(el('span', 'dot'), el('span', 'nm', r.settings.fillBots ? 'Open seat — a computer player takes it at the start' : 'Open seat'));
+      ul.append(li);
+    }
+    const humans = r.members.filter((m) => !m.bot).length;
+    $('#l-count').textContent = `${r.members.length}/${r.settings.maxPlayers}`;
+
+    $('#host-controls').hidden = !isHost;
+    $('#guest-note').hidden = isHost;
+    if (isHost) {
+      fillSelect($('#h-max'), Math.max(2, humans), 10, r.settings.maxPlayers);
+      $('#h-level').value = r.settings.botLevel;
+      $('#h-fill').checked = r.settings.fillBots;
+      $('#h-public').checked = r.settings.isPublic;
+      $('#btn-addbot').disabled = r.members.length >= r.settings.maxPlayers;
+      $('#btn-rmbot').disabled = !r.members.some((m) => m.bot);
+      $('#btn-start').disabled = r.phase !== 'lobby';
+      $('#btn-start').textContent = r.phase === 'lobby' ? 'Start race' : 'Race in progress…';
+    }
+    const bots = r.members.length - humans + (r.settings.fillBots ? empty : 0);
+    $('#l-summary').textContent =
+      `${humans} ${humans === 1 ? 'person' : 'people'}` + (bots ? ` + ${bots} computer ${bots === 1 ? 'dino' : 'dinos'}` : '') +
+      ` · ${r.settings.botLevel} computer skill` + (r.settings.isPublic ? ' · public' : ' · private — share the code');
+  }
+
+  // ---------------- race session ----------------
+  class Session {
+    constructor(o) {
+      this.mode = o.mode;
+      this.world = new C.World(o.seed);
+      this.clock = o.mode === 'net' ? () => Net.now() : () => Date.now();
+      this.startAt = o.startAt;
+      this.meId = o.spectate ? null : o.meId;
+      this.players = new Map();
+      o.entrants.forEach((e, i) => this.players.set(e.id, {
+        id: e.id, name: e.name, color: e.color, bot: e.bot, slot: i,
+        y: 0, ty: 0, duck: false, alive: true, score: 0, deathTick: 0, me: e.id === this.meId,
+      }));
+      if (!this.players.has(this.meId)) this.meId = null;
+      this.dino = this.meId ? C.newDino() : null;
+      this.bots = new Map();
+      if (o.mode === 'local') {
+        let i = 0;
+        for (const e of o.entrants) if (e.bot) this.bots.set(e.id, { dino: C.newDino(), ai: new C.Bot(o.botLevel, o.seed + 977 * ++i) });
+      }
+      this.input = { jump: false, duck: false };
+      this.over = false;
+      this.lastCount = null;
+      this.lastMilestone = 0;
+      this.hi = store.get('hi', 0);
+    }
+
+    alive() { let n = 0; for (const p of this.players.values()) if (p.alive && !p.gone) n++; return n; }
+
+    update() {
+      if (this.over) return;
+      const now = this.clock();
+      const left = this.startAt - now;
+      if (left > 0) {
+        const n = Math.ceil(left / 1000);
+        if (n !== this.lastCount && n <= 3) { this.lastCount = n; Sound.count(); }
+        this.input.jump = false;
+        return;
+      }
+      if (this.lastCount !== 0) { this.lastCount = 0; Sound.go(); }
+      const target = Math.floor((now - this.startAt) / C.TICK_MS);
+      let steps = 0;
+      while (this.world.tick < target && steps++ < 3600) {
+        this.world.step();
+        const d = this.dino;
+        if (d && d.alive) {
+          const wasGround = C.onGround(d);
+          const died = C.stepDino(d, this.input, this.world);
+          this.input.jump = false;
+          if (wasGround && d.vy > 0) Sound.jump();
+          if (died) this.onMyDeath();
+          else if (this.mode === 'net' && this.world.tick % 3 === 0) {
+            Net.send({ t: 'state', k: this.world.tick, y: Math.round(d.y), d: C.isDucking(d) ? 1 : 0 });
+          }
+        }
+        for (const [id, b] of this.bots) {
+          if (C.stepDino(b.dino, b.ai.decide(b.dino, this.world), this.world)) this.markDead(id, b.dino.deathTick, b.dino.deathDist);
+        }
+        if (this.mode === 'local' && !this.alive()) { this.finishLocal(); break; }
+      }
+      this.sync();
+    }
+
+    sync() {
+      const score = this.world.score;
+      for (const p of this.players.values()) {
+        if (p.me) {
+          const d = this.dino;
+          p.y = d.y; p.duck = C.isDucking(d); p.alive = d.alive;
+          p.score = d.alive ? score : C.scoreOf(d.deathDist);
+        } else if (this.bots.has(p.id)) {
+          const d = this.bots.get(p.id).dino;
+          p.y = d.y; p.duck = C.isDucking(d);
+          if (p.alive) p.score = score;
+        } else {
+          p.y += (p.ty - p.y) * 0.5;
+          if (p.alive) p.score = score;
+        }
+      }
+      if (this.dino && this.dino.alive) {
+        const m = Math.floor(score / 100);
+        if (m > this.lastMilestone) { this.lastMilestone = m; Sound.point(); }
+      }
+    }
+
+    onMyDeath() {
+      const d = this.dino;
+      Sound.die();
+      if (navigator.vibrate) navigator.vibrate(120);
+      const s = C.scoreOf(d.deathDist);
+      if (s > this.hi) { this.hi = s; store.set('hi', s); this.newHi = true; }
+      this.players.get(this.meId).deathTick = d.deathTick;
+      if (this.mode === 'net') Net.send({ t: 'dead', tick: d.deathTick, dist: d.deathDist });
+    }
+
+    markDead(id, tick, dist) {
+      const p = this.players.get(id);
+      if (!p || !p.alive) return;
+      p.alive = false;
+      p.deathTick = tick;
+      p.score = C.scoreOf(dist);
+    }
+
+    onSnap(m) {
+      for (const [id, y, duck, alive] of m.p) {
+        const p = this.players.get(id);
+        if (!p || p.me) continue;
+        p.ty = y; p.duck = !!duck;
+        if (!alive && p.alive) { p.alive = false; p.deathTick = this.world.tick; }
+      }
+    }
+    onDied(m) { if (m.id !== this.meId) this.markDead(m.id, this.world.tick, m.dist); }
+
+    finishLocal() {
+      const ranking = [...this.players.values()]
+        .sort((a, b) => b.score - a.score)
+        .map((p) => ({ id: p.id, name: p.name, color: p.color, bot: p.bot, score: p.score }));
+      this.finish(ranking);
+    }
+
+    finish(ranking) {
+      this.sync();
+      this.over = true;
+      this.ranking = ranking;
+      setTimeout(() => showResults(this), 900);
+    }
+
+    view() {
+      const me = this.meId && this.players.get(this.meId);
+      const others = this.players.size - 1;
+      let banner = '', sub = '';
+      const countdown = this.startAt - this.clock();
+      if (!this.meId) { banner = 'Spectating'; sub = 'You will race in the next round'; }
+      else if (me && !me.alive) {
+        banner = (this.newHi ? 'New best! ' : 'Crashed at ') + me.score;
+        const n = this.alive();
+        if (n && !this.over) sub = `Watching — ${n} still running`;
+      } else if (me && others > 0 && this.alive() === 1 && countdown < 0) {
+        banner = '🏆 Last dino standing!'; sub = 'Keep running for a high score';
+      }
+      return { world: this.world, players: [...this.players.values()], countdown, banner, subBanner: sub, hi: this.hi };
+    }
+  }
+
+  let renderer;
+  function startSession(opts) {
+    Sound.init();
+    state.session = new Session(opts);
+    show('game');
+    keepAwake(true);
+  }
+  function endSession() {
+    state.session = null;
+    $('#results').hidden = true;
+    keepAwake(false);
+  }
+
+  function showResults(s) {
+    if (state.session !== s) return;
+    const list = $('#r-list');
+    list.innerHTML = '';
+    const medals = ['🥇', '🥈', '🥉'];
+    s.ranking.forEach((r, i) => {
+      const li = el('li', r.id === s.meId ? 'me' : '');
+      const dot = el('span', 'dot'); dot.style.background = r.color;
+      li.append(el('span', 'pos', medals[i] || String(i + 1)), dot, el('span', 'nm', r.name + (r.left ? ' (left)' : '')), el('span', 'sc', String(r.score)));
+      list.append(li);
+    });
+    const myPos = s.ranking.findIndex((r) => r.id === s.meId);
+    $('#r-title').textContent = s.ranking.length === 1 ? `Score ${s.ranking[0].score}`
+      : myPos === 0 ? 'You win! 🎉' : myPos > 0 ? `You placed #${myPos + 1}` : 'Race over';
+    const net = s.mode === 'net';
+    const isHost = net && state.room && state.room.hostId === Net.id;
+    $('#btn-again').hidden = net && !isHost;
+    $('#btn-back').textContent = net ? 'Back to lobby' : 'Menu';
+    $('#r-note').textContent = net && !isHost ? 'The host can start the next race.' : '';
+    $('#results').hidden = false;
+  }
+
+  // ---------------- game loop + input ----------------
+  function frame() {
+    requestAnimationFrame(frame);
+    if (state.screen !== 'game' || !state.session) return;
+    state.session.update();
+    renderer.draw(state.session.view());
+  }
+
+  function layoutStage() {
+    const stage = $('#stage'), canvas = $('#canvas');
+    const W = stage.clientWidth, H = stage.clientHeight;
+    // Keep at least ~520 logical units of track visible, even in portrait.
+    const h = Math.min(H, (W * R.VIEW_H) / (W < 600 ? 460 : 520));
+    canvas.style.width = W + 'px';
+    canvas.style.height = Math.floor(h) + 'px';
+    renderer.resize();
+  }
+
+  function press() { if (state.session) { Sound.init(); state.session.input.jump = true; } }
+  function duck(on) { if (state.session) state.session.input.duck = on; $('#btn-duck').classList.toggle('on', on); }
+
+  function bindInput() {
+    window.addEventListener('keydown', (e) => {
+      if (state.screen !== 'game') return;
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+        e.preventDefault();
+        if (!e.repeat) press();
+      } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+        e.preventDefault(); duck(true);
+      } else if (e.code === 'Enter' && !$('#results').hidden) {
+        $('#btn-again').hidden ? $('#btn-back').click() : $('#btn-again').click();
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') duck(false);
+    });
+    $('#stage').addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button') || !$('#results').hidden) return;
+      e.preventDefault(); press();
+    });
+    const jb = $('#btn-jump'), db = $('#btn-duck');
+    jb.addEventListener('pointerdown', (e) => { e.preventDefault(); jb.classList.add('on'); press(); });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) jb.addEventListener(ev, () => jb.classList.remove('on'));
+    db.addEventListener('pointerdown', (e) => { e.preventDefault(); db.setPointerCapture?.(e.pointerId); duck(true); });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) db.addEventListener(ev, () => duck(false));
+    for (const b of [jb, db]) b.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('blur', () => duck(false));
+  }
+
+  let wakeLock = null;
+  async function keepAwake(on) {
+    try {
+      if (on && 'wakeLock' in navigator && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch {}
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.session && !state.session.over) keepAwake(true);
+  });
+
+  // ---------------- logo ----------------
+  function drawLogo() {
+    const c = $('#logo-dino'), ctx = c.getContext('2d');
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    ctx.fillStyle = '#3fa34d';
+    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(0, 0, 56, 56, 14) : ctx.rect(0, 0, 56, 56); ctx.fill();
+    R.drawDino(ctx, 11, 53, { y: 0, duck: false, alive: true }, '#f6f0e1', 0, 1);
+  }
+
+  // ---------------- wiring ----------------
+  function init() {
+    document.body.classList.toggle('touch', matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
+    renderer = new R.Renderer($('#canvas'));
+    drawLogo();
+
+    $('#name').value = store.get('name', '');
+    $('#name').addEventListener('change', saveName);
+    fillSelect($('#c-max'), 2, 10, 4);
+    fillSelect($('#s-bots'), 1, 9, 3);
+    $('#c-level').value = store.get('level', 'normal');
+    $('#s-level').value = store.get('level', 'normal');
+
+    $('#btn-create').onclick = () => {
+      saveName();
+      store.set('level', $('#c-level').value);
+      Net.send({
+        t: 'create', name: $('#c-name').value, maxPlayers: +$('#c-max').value, botLevel: $('#c-level').value,
+        fillBots: $('#c-fill').checked, isPublic: $('#c-public').checked,
+      });
+    };
+    $('#btn-join').onclick = () => joinCode($('#j-code').value);
+    $('#j-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') joinCode(e.target.value); });
+    $('#j-code').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); });
+
+    const solo = (bots) => {
+      store.set('name', myName());
+      store.set('level', $('#s-level').value);
+      const entrants = [{ id: 'me', name: myName(), color: C.COLORS[0], bot: false }];
+      const names = [...C.BOT_NAMES].sort(() => Math.random() - 0.5);
+      for (let i = 0; i < bots; i++) entrants.push({ id: 'b' + i, name: '🤖 ' + names[i], color: C.COLORS[i + 1], bot: true });
+      startSession({ mode: 'local', seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value });
+      state.lastSolo = bots;
+    };
+    $('#btn-solo').onclick = () => solo(+$('#s-bots').value);
+    $('#btn-practice').onclick = () => solo(0);
+
+    $('#btn-leave').onclick = () => Net.send({ t: 'leave' });
+    $('#btn-copy').onclick = async () => {
+      const link = `${location.origin}/?room=${state.roomCode}`;
+      try { await navigator.clipboard.writeText(link); toast('Invite link copied'); } catch { toast(link); }
+    };
+    if (navigator.share) {
+      $('#btn-share').hidden = false;
+      $('#btn-share').onclick = () => navigator.share({
+        title: 'Dino Dash', text: `Race me in Dino Dash! Room ${state.roomCode}`, url: `${location.origin}/?room=${state.roomCode}`,
+      }).catch(() => {});
+    }
+    $('#h-max').onchange = (e) => Net.send({ t: 'settings', maxPlayers: +e.target.value });
+    $('#h-level').onchange = (e) => Net.send({ t: 'settings', botLevel: e.target.value });
+    $('#h-fill').onchange = (e) => Net.send({ t: 'settings', fillBots: e.target.checked });
+    $('#h-public').onchange = (e) => Net.send({ t: 'settings', isPublic: e.target.checked });
+    $('#btn-addbot').onclick = () => Net.send({ t: 'addBot' });
+    $('#btn-rmbot').onclick = () => Net.send({ t: 'removeBot' });
+    $('#btn-start').onclick = () => { Sound.init(); Net.send({ t: 'start' }); };
+
+    $('#btn-again').onclick = () => {
+      const s = state.session;
+      if (s && s.mode === 'net') { Net.send({ t: 'start' }); return; }
+      $('#results').hidden = true;
+      solo(state.lastSolo || 0);
+    };
+    $('#btn-back').onclick = () => {
+      const net = state.session && state.session.mode === 'net';
+      endSession();
+      if (net && state.room) { renderLobby(); show('lobby'); }
+      else { show('home'); Net.send({ t: 'rooms' }); }
+    };
+    $('#btn-exit').onclick = () => {
+      const s = state.session;
+      if (s && !s.over && s.dino && s.dino.alive && !confirm('Leave this race?')) return;
+      const net = s && s.mode === 'net';
+      endSession();
+      if (net) Net.send({ t: 'leave' }); else show('home');
+    };
+    const muteBtn = $('#btn-mute');
+    const paintMute = () => { muteBtn.textContent = Sound.muted ? '🔇' : '🔊'; };
+    paintMute();
+    muteBtn.onclick = () => { Sound.muted = !Sound.muted; store.set('muted', Sound.muted); paintMute(); };
+
+    bindInput();
+    window.addEventListener('resize', () => state.screen === 'game' && layoutStage());
+    window.addEventListener('online', () => setStatus(Net.connected ? 'on' : 'connecting'));
+    window.addEventListener('offline', () => setStatus('off'));
+    setInterval(() => { if (state.screen === 'home' && Net.connected) Net.send({ t: 'rooms' }); }, 5000);
+
+    // PWA install
+    let deferred = null;
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; $('#btn-install').hidden = false; });
+    $('#btn-install').onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $('#btn-install').hidden = true; };
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !standalone) $('#ios-hint').hidden = false;
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+    show('home');
+    Net.connect();
+    requestAnimationFrame(frame);
+  }
+
+  init();
+})();

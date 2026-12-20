@@ -1,0 +1,42 @@
+# Dino Dash
+
+Multiplayer endless-runner dino race for the web, installable as a PWA on phones.
+
+- **Rooms**: create a room for 2–10 players, share the 4-letter code or invite link, or list it publicly.
+- **Computer players**: the host can add/remove computer dinos (easy / normal / hard), or fill every empty seat automatically at the start. A real player joining a full room bumps a computer player.
+- **Play vs computer**: 1–9 computer opponents (or a solo run), fully offline once the app is installed.
+- **Rules**: everyone runs the same course; jump cacti and low birds, duck mid-height birds. Last dino standing wins. Rooms keep a win tally.
+- **Controls**: Space / ↑ / W to jump, ↓ / S to duck (in the air it drops you faster). On phones: tap anywhere or JUMP; hold DUCK.
+
+## Run
+
+```bash
+npm install
+npm start            # http://localhost:3000   (PORT=xxxx to change)
+```
+
+Open it on two devices (or two tabs) to race. For phones on the same Wi-Fi, use `http://<your-computer-ip>:3000`.
+PWA install and service workers need **HTTPS** (localhost is exempt), so host it behind TLS for real phones.
+
+### Deploy free on Render
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/ashish11chawda/dino-dash)
+
+`render.yaml` sets up a free web service (WebSockets work). Free instances sleep after ~15 idle minutes; the first visit after that takes ~1 minute to wake.
+
+### Docker
+
+```bash
+docker build -t dino-dash . && docker run -p 3000:3000 dino-dash
+```
+
+Any Node host with WebSocket support works (Render, Fly.io, Railway, a VPS behind nginx/Caddy). It is a single process holding rooms in memory, so run one instance.
+
+## How it works
+
+- `public/js/core.js` — the deterministic game core shared by browser and server: seeded course generator, fixed 60 Hz physics, collision, computer-player AI. Same seed ⇒ same course everywhere, so only dino heights go over the network.
+- `server/index.js` — static file server + WebSocket rooms (`/ws`). Runs the computer players for online rooms, relays player states at 20 Hz, ranks the results.
+- `public/js/app.js` — screens, networking with clock sync, the race session; `public/js/render.js` — canvas drawing.
+- `public/sw.js`, `public/manifest.webmanifest` — PWA. `npm run icons` regenerates the icons.
+
+Each client simulates its own dino and reports its own crash; there is no anti-cheat.

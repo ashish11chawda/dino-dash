@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Dino Dash — multiplayer dino race</title>
+  <meta name="description" content="Race friends or computer dinos in an endless desert run. Create a room, share the code, jump and duck to be the last dino standing.">
+  <meta name="theme-color" content="#3fa34d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Dino Dash">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- HOME -->
+  <main id="home" class="screen">
+    <header class="brand">
+      <canvas id="logo-dino" width="112" height="112" aria-hidden="true"></canvas>
+      <div>
+        <h1>Dino Dash</h1>
+        <p class="tag">Jump, duck, outlast. Race friends or computer dinos.</p>
+      </div>
+      <span id="net-status" class="pill">connecting…</span>
+    </header>
+
+    <section class="card">
+      <label class="field">
+        <span>Your name</span>
+        <input id="name" maxlength="16" autocomplete="nickname" placeholder="Dino name">
+      </label>
+    </section>
+
+    <div class="grid">
+      <section class="card online-only">
+        <h2>Create a room</h2>
+        <label class="field"><span>Room name</span><input id="c-name" maxlength="24" placeholder="Friday dash"></label>
+        <div class="row">
+          <label class="field"><span>Players</span><select id="c-max"></select></label>
+          <label class="field"><span>Computer skill</span>
+            <select id="c-level"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
+          </label>
+        </div>
+        <label class="check"><input type="checkbox" id="c-fill" checked> Fill empty seats with computer players</label>
+        <label class="check"><input type="checkbox" id="c-public"> List publicly so anyone can join</label>
+        <button id="btn-create" class="btn primary">Create room</button>
+      </section>
+
+      <section class="card online-only">
+        <h2>Join a room</h2>
+        <div class="row join-row">
+          <input id="j-code" maxlength="4" placeholder="CODE" autocapitalize="characters" autocomplete="off" spellcheck="false">
+          <button id="btn-join" class="btn primary">Join</button>
+        </div>
+        <h3>Open rooms</h3>
+        <ul id="room-list" class="room-list"><li class="muted">Looking for rooms…</li></ul>
+      </section>
+
+      <section class="card">
+        <h2>Play vs computer</h2>
+        <p class="muted small">Works offline, too.</p>
+        <div class="row">
+          <label class="field"><span>Opponents</span><select id="s-bots"></select></label>
+          <label class="field"><span>Skill</span>
+            <select id="s-level"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
+          </label>
+        </div>
+        <button id="btn-solo" class="btn">Start race</button>
+        <button id="btn-practice" class="btn ghost">Solo run (no opponents)</button>
+      </section>
+    </div>
+
+    <footer class="foot">
+      <button id="btn-install" class="btn ghost small" hidden>Install app</button>
+      <span id="ios-hint" class="muted small" hidden>To install: Share → Add to Home Screen</span>
+      <span class="muted small">Space / ↑ jump · ↓ duck · on phones tap to jump, hold DUCK</span>
+    </footer>
+  </main>
+
+  <!-- LOBBY -->
+  <main id="lobby" class="screen" hidden>
+    <header class="lobby-head">
+      <button id="btn-leave" class="btn ghost small">← Leave</button>
+      <h1 id="l-name">Room</h1>
+    </header>
+    <section class="card code-card">
+      <div>
+        <span class="muted small">Room code</span>
+        <div id="l-code" class="code">----</div>
+      </div>
+      <div class="code-actions">
+        <button id="btn-copy" class="btn small">Copy link</button>
+        <button id="btn-share" class="btn small" hidden>Share</button>
+      </div>
+    </section>
+
+    <div class="grid two">
+      <section class="card">
+        <h2>Players <span id="l-count" class="muted"></span></h2>
+        <ul id="l-members" class="members"></ul>
+      </section>
+      <section class="card">
+        <h2>Race settings</h2>
+        <div id="host-controls">
+          <div class="row">
+            <label class="field"><span>Players</span><select id="h-max"></select></label>
+            <label class="field"><span>Computer skill</span>
+              <select id="h-level"><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" id="h-fill"> Fill empty seats with computer players</label>
+          <label class="check"><input type="checkbox" id="h-public"> Listed publicly</label>
+          <div class="row">
+            <button id="btn-addbot" class="btn small">+ Computer</button>
+            <button id="btn-rmbot" class="btn small">− Computer</button>
+          </div>
+          <button id="btn-start" class="btn primary big">Start race</button>
+        </div>
+        <p id="guest-note" class="muted" hidden>Waiting for the host to start the race…</p>
+        <p id="l-summary" class="muted small"></p>
+      </section>
+    </div>
+  </main>
+
+  <!-- GAME -->
+  <main id="game" class="screen" hidden>
+    <div id="stage">
+      <canvas id="canvas"></canvas>
+      <div class="game-top">
+        <button id="btn-mute" class="icon-btn" aria-label="Toggle sound">🔊</button>
+        <button id="btn-exit" class="icon-btn" aria-label="Leave race">✕</button>
+      </div>
+    </div>
+    <div id="rotate-hint" class="muted small">Turn your phone sideways for a wider view</div>
+    <div id="touch-controls">
+      <button id="btn-duck" class="touch-btn">▼<span>DUCK</span></button>
+      <button id="btn-jump" class="touch-btn">▲<span>JUMP</span></button>
+    </div>
+
+    <div id="results" class="overlay" hidden>
+      <div class="card results-card">
+        <h2 id="r-title">Results</h2>
+        <ol id="r-list" class="ranking"></ol>
+        <div class="row">
+          <button id="btn-again" class="btn primary">Race again</button>
+          <button id="btn-back" class="btn">Back to lobby</button>
+        </div>
+        <p id="r-note" class="muted small"></p>
+      </div>
+    </div>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/js/core.js"></script>
+  <script src="/js/render.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>
