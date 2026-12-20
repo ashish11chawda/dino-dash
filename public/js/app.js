@@ -43,6 +43,7 @@
   function show(id) {
     for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
     state.screen = id;
+    if (id !== 'home') Viewer.close();
     if (id === 'game') requestAnimationFrame(layoutStage);
     else Fullscreen.exit();
   }
@@ -801,6 +802,256 @@
   });
 
 
+  // ---------------- dino viewer ----------------
+  // A full-screen look at your dino: turn it around (3D) and make it jump, duck and dance.
+  // 3D uses the renderer's stage; Classic draws the flat dino big, with the same moves.
+  const PARTY = ['#ff3fa4', '#3fd8ff', '#ffe03f', '#7dff5a', '#b067ff', '#ff8a3f'];
+  const lerpN = (a, b, t) => a + (b - a) * t;
+  const hexA = (a) => Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0');
+  const hash01 = (n) => { n = Math.imul(n ^ 0x5bd1e995, 0x27d4eb2d); n ^= n >>> 15; return (n >>> 0) / 4294967296; };
+  const mixHex = (a, b, t) => {
+    const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+    const ch = (sh) => Math.round(((pa >> sh) & 255) * (1 - t) + ((pb >> sh) & 255) * t);
+    return '#' + ((1 << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).slice(1);
+  };
+  const Classic2D = {
+    cv: null, raf: 0, y: 0, vy: 0, duck: false, dancing: false, t: 0, last: 0, color: '#3fa34d',
+    party: 0, bits: [], nextBurst: 0, lastB: -1, clock: 0,
+    open(host, id) {
+      this.cv = el('canvas', 'viewer-2d');
+      host.append(this.cv);
+      Object.assign(this, { y: 0, vy: 0, duck: false, dancing: false, t: 0, color: C.avatarOf(id).color, last: performance.now(), party: 0, bits: [], nextBurst: 0.3, lastB: -1 });
+      const loop = (now) => { this.raf = requestAnimationFrame(loop); this.draw(now); };
+      this.raf = requestAnimationFrame(loop);
+      return true;
+    },
+    close() { cancelAnimationFrame(this.raf); if (this.cv) this.cv.remove(); this.cv = null; },
+    jump() { if (this.y > 0.5) return false; this.vy = C.JUMP_V; this.y = 0.01; return true; },
+    setDuck(on) { this.duck = !!on; },
+    setDance(on) { this.dancing = !!on; this.t = 0; if (on) this.burst(70); return this.dancing; },
+    // Confetti, in the race's logical units (x from the dino's middle, y up from the ground).
+    burst(n = 35 + Math.floor(Math.random() * 35), x = (Math.random() - 0.5) * 160, y = 150 + Math.random() * 50) {
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2, sp = 30 + Math.random() * 110;
+        this.bits.push({
+          x, y, vx: Math.cos(a) * sp, vy: Math.abs(Math.sin(a)) * sp * 0.8 + 20, r: Math.random() * 6, w: (Math.random() - 0.5) * 14,
+          flip: Math.random() * 6, c: PARTY[i % PARTY.length], rest: 0, life: 0,
+        });
+      }
+      if (this.bits.length > 500) this.bits.splice(0, this.bits.length - 500);
+    },
+    draw(now) {
+      const cv = this.cv;
+      const dt = Math.min(0.05, (now - this.last) / 1000 || 0);
+      this.last = now;
+      if (this.y > 0) {
+        this.vy -= C.GRAVITY * (this.duck ? C.FAST_FALL : 1) * dt;
+        this.y += this.vy * dt;
+        if (this.y <= 0) { this.y = 0; this.vy = 0; }
+      }
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
+      if (!w || !h) return;
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      const ctx = cv.getContext('2d');
+      // Same look as the classic race: sky, ground line, at a scale that fits the jump.
+      const s = Math.min(h / 230, w / 120), ground = h * 0.78;
+      // Dancing turns the lights down and the club on; it fades back to day after.
+      this.party += ((this.dancing ? 1 : 0) - this.party) * (1 - Math.exp(-3 * dt));
+      this.clock += dt;
+      const k = this.party;
+      ctx.fillStyle = mixHex('#cfe8f3', '#140c28', k); ctx.fillRect(0, 0, w, ground);
+      ctx.fillStyle = mixHex('#e9dcc0', '#2a2046', k); ctx.fillRect(0, ground, w, h - ground);
+      ctx.fillStyle = mixHex('#8a7350', '#4a3d70', k); ctx.fillRect(0, ground, w, Math.max(2, s * 1.5));
+      // The dance (120 bpm, 16 beats): groove, flip-flip, shimmy, then a big cheer hop.
+      if (this.dancing) this.t += dt;
+      const beat = this.t / 0.5, b = Math.floor(beat) % 16;
+      if (this.dancing && b === 8 && this.lastB !== 8) this.burst(90, 0, 190);
+      this.lastB = b;
+      if (k > 0.01) this.club(ctx, w, h, ground, s, k, beat, dt);
+      let bounce = 0, tilt = 0, flip = 1, frame = 0;
+      if (this.dancing && !this.duck) {
+        if (b < 8) { bounce = Math.abs(Math.sin(beat * Math.PI)) * 6; tilt = Math.sin(beat * Math.PI) * 0.14; frame = Math.floor(beat * 2); }
+        else if (b < 10) { flip = Math.cos((beat - 8) * Math.PI); bounce = Math.abs(Math.sin(beat * Math.PI)) * 10; }
+        else if (b < 12) { tilt = Math.sin(beat * Math.PI * 4) * 0.12; frame = Math.floor(beat * 4); }
+        else { bounce = Math.abs(Math.sin(beat * Math.PI * 0.5)) * 18; tilt = -0.1; }
+      } else if (this.duck) frame = Math.floor(now / 120);
+      ctx.save();
+      ctx.translate(w / 2, ground);
+      ctx.scale(s * flip, s);
+      // shadow
+      ctx.fillStyle = 'rgba(0,0,0,.12)';
+      const sh = Math.max(0.35, 1 - (this.y + bounce) / 160);
+      ctx.beginPath(); ctx.ellipse(0, 0, 26 * sh, 3 * sh, 0, 0, 7); ctx.fill();
+      ctx.translate(0, -(bounce));
+      ctx.rotate(tilt);
+      R2.drawDino(ctx, -25, 0, { y: this.y, duck: this.duck, alive: true }, this.color, frame, 1);
+      ctx.restore();
+      this.confetti(ctx, w, ground, s, dt);
+    },
+    // Spotlight beams sweeping from above, coloured pools on the floor, and a mirror ball
+    // that sprinkles light dots around the room.
+    club(ctx, w, h, ground, s, k, beat, dt) {
+      const pulse = 0.75 + 0.25 * Math.pow(1 - (beat % 1), 3), t = this.clock;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 4; i++) {
+        const sx = w * (0.12 + i * 0.25), aim = w / 2 + Math.sin(t * (0.8 + i * 0.27) + i * 1.9) * w * 0.32;
+        const spread = w * 0.07;
+        const g = ctx.createLinearGradient(0, 0, 0, ground);
+        g.addColorStop(0, PARTY[i] + '00');
+        g.addColorStop(1, PARTY[i] + hexA(0.32 * k * pulse));
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.moveTo(sx - 3, 0); ctx.lineTo(sx + 3, 0); ctx.lineTo(aim + spread, ground); ctx.lineTo(aim - spread, ground); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = PARTY[i] + hexA(0.35 * k * pulse);
+        ctx.beginPath(); ctx.ellipse(aim, ground + 4 * s, spread * 1.05, 6 * s, 0, 0, 7); ctx.fill();
+      }
+      // Mirror ball, lowered on a cord.
+      const br = 13 * s, bx = w / 2, by = lerpN(-br * 2, Math.max(br + 14, ground - 182 * s), k); // lowered on its cord
+      for (let i = 0; i < 70; i++) {
+        const a = hash01(i) * Math.PI * 2 + t * 0.35, rr = (0.25 + hash01(i + 99)) * Math.max(w, h) * 0.6;
+        const px = bx + Math.cos(a) * rr, py = by + Math.abs(Math.sin(a * 1.3 + i)) * rr * 0.9;
+        ctx.fillStyle = (i % 3 ? '#ffffff' : PARTY[i % PARTY.length]) + hexA(0.7 * k * pulse);
+        ctx.fillRect(px, py, 2.5 * s * 0.6, 2.5 * s * 0.6);
+      }
+      ctx.restore();
+      ctx.fillStyle = '#555'; ctx.fillRect(bx - 1, 0, 2, Math.max(0, by - br));
+      ctx.save();
+      ctx.beginPath(); ctx.arc(bx, by, br, 0, 7); ctx.clip();
+      ctx.fillStyle = '#9aa3b5'; ctx.fillRect(bx - br, by - br, br * 2, br * 2);
+      const cell = br / 3, off = (t * 18 * s) % (cell * 2);
+      for (let gy = -3; gy < 3; gy++) for (let gx = -4; gx < 4; gx++) {
+        const lit = hash01(gx * 7 + gy * 13 + Math.floor((t * 6 + gx) % 9)) > 0.55;
+        ctx.fillStyle = lit ? '#ffffff' : (gx + gy) & 1 ? '#c7cfdd' : '#7d8699';
+        ctx.fillRect(bx + gx * cell + off - cell, by + gy * cell, cell - 1, cell - 1);
+      }
+      ctx.restore();
+    },
+    confetti(ctx, w, ground, s, dt) {
+      if (this.dancing) {
+        this.nextBurst -= dt;
+        if (this.nextBurst <= 0) { this.burst(); this.nextBurst = 0.5 + Math.random() * 1.6; }
+      }
+      const keep = [];
+      for (const p of this.bits) {
+        p.life += dt;
+        if (p.rest) { p.rest += dt; if (p.rest > 2.5) continue; }
+        else {
+          p.vy -= 160 * dt;
+          if (p.vy < -45) p.vy = -45;
+          p.vx *= Math.exp(-2.2 * dt);
+          p.x += (p.vx + Math.sin(p.life * 5 + p.flip) * 14) * dt;
+          p.y += p.vy * dt;
+          p.r += p.w * dt;
+          if (p.y <= 0) { p.y = 0; p.rest = 0.001; }
+        }
+        keep.push(p);
+        const a = p.rest > 1.8 ? Math.max(0, 1 - (p.rest - 1.8) / 0.7) : 1;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.translate(w / 2 + p.x * s, ground - p.y * s - (p.rest ? 1 : 0));
+        ctx.rotate(p.rest ? 0 : p.r);
+        ctx.scale(1, p.rest ? 0.35 : Math.cos(p.life * 8 + p.flip));
+        ctx.fillStyle = p.c;
+        ctx.fillRect(-2 * s, -3.3 * s, 4 * s, 6.6 * s);
+        ctx.restore();
+      }
+      this.bits = keep;
+    },
+  };
+
+  const Viewer = {
+    isOpen: false, impl: null, beatTimer: 0, beatN: 0, lastFocus: null,
+    open() {
+      if (this.isOpen) return;
+      const id = state.avatar;
+      const host = $('#viewer-stage');
+      host.innerHTML = '';
+      if (Gfx.is3d) {
+        if (!Gfx.r3 || !Gfx.r3.ready()) { toast('The dinos are still loading, one moment…'); return; }
+        this.impl = Gfx.r3.viewer;
+      } else this.impl = Classic2D;
+      Sound.init();
+      this.lastFocus = document.activeElement;
+      $('#viewer').hidden = false;
+      $('#viewer-name').textContent = C.avatarOf(id).name;
+      $('#viewer-hint').hidden = !Gfx.is3d;
+      document.body.classList.add('viewing');
+      if (Gfx.r3) Gfx.r3.setLivePreview(null); // the small preview rests while the viewer is open
+      this.impl.open(host, id);
+      this.isOpen = true;
+      this.setDance(false);
+      $('#viewer-close').focus();
+    },
+    close() {
+      if (!this.isOpen) return;
+      this.setDance(false);
+      this.impl.close();
+      this.isOpen = false;
+      $('#viewer').hidden = true;
+      document.body.classList.remove('viewing');
+      paintPreview();
+      if (this.lastFocus && this.lastFocus.focus) this.lastFocus.focus();
+    },
+    jump() { if (this.isOpen && this.impl.jump()) Sound.jump(); },
+    duck(on) {
+      if (!this.isOpen) return;
+      this.impl.setDuck(on);
+      $('#v-duck').classList.toggle('on', !!on);
+    },
+    setDance(on) {
+      const dancing = this.isOpen ? !!this.impl.setDance(on) : false;
+      const b = $('#v-dance');
+      b.setAttribute('aria-pressed', String(dancing));
+      b.textContent = dancing ? '■ Stop' : '♪ Dance';
+      clearInterval(this.beatTimer);
+      this.beatTimer = 0;
+      if (dancing) {
+        this.beatN = 0;
+        this.beat();
+        this.beatTimer = setInterval(() => this.beat(), 250); // eighth notes at 120 bpm
+      }
+    },
+    // A tiny backing beat: kick on the beat, a hat between, and a looping 16-note riff.
+    beat() {
+      const n = this.beatN++;
+      const riff = [392, 0, 523, 392, 0, 440, 523, 0, 587, 0, 523, 440, 392, 0, 330, 392];
+      if (n % 2 === 0) Sound.beep(140, 45, 0.16, 'sine', 0.18);
+      else Sound.beep(5200, 4200, 0.03, 'square', 0.012);
+      const f = riff[n % 16];
+      if (f) Sound.beep(f, f, 0.14, 'triangle', 0.04);
+    },
+    bind() {
+      $('#btn-view').onclick = () => this.open();
+      $('#avatar-live').addEventListener('click', () => this.open());
+      $('#viewer-close').onclick = () => this.close();
+      $('#v-dance').onclick = () => this.setDance($('#v-dance').getAttribute('aria-pressed') !== 'true');
+      const jb = $('#v-jump'), db = $('#v-duck');
+      jb.addEventListener('pointerdown', (e) => { e.preventDefault(); this.jump(); });
+      jb.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); this.jump(); } });
+      db.addEventListener('pointerdown', (e) => { e.preventDefault(); db.setPointerCapture?.(e.pointerId); this.duck(true); });
+      for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) db.addEventListener(ev, () => this.duck(false));
+      for (const b of [jb, db]) b.addEventListener('contextmenu', (e) => e.preventDefault());
+      window.addEventListener('keydown', (e) => {
+        if (!this.isOpen) return;
+        const c = e.code;
+        if (c === 'Escape') { e.preventDefault(); this.close(); }
+        else if (c === 'Space' || c === 'ArrowUp' || c === 'KeyW') { e.preventDefault(); if (!e.repeat) this.jump(); }
+        else if (c === 'ArrowDown' || c === 'KeyS') { e.preventDefault(); this.duck(true); }
+        else if (c === 'KeyD') { e.preventDefault(); if (!e.repeat) $('#v-dance').click(); }
+        else if (c === 'Tab') {
+          // keep focus inside the dialog
+          const f = [...$('#viewer').querySelectorAll('button')];
+          const i = f.indexOf(document.activeElement);
+          e.preventDefault();
+          f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+        }
+      });
+      window.addEventListener('keyup', (e) => { if (this.isOpen && (e.code === 'ArrowDown' || e.code === 'KeyS')) this.duck(false); });
+      window.addEventListener('blur', () => this.duck(false));
+    },
+  };
+
   // ---------------- wiring ----------------
   function init() {
     document.body.classList.toggle('touch', matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
@@ -891,6 +1142,7 @@
     muteBtn.onclick = () => { Sound.muted = !Sound.muted; store.set('muted', Sound.muted); paintMute(); };
 
     bindInput();
+    Viewer.bind();
     window.addEventListener('resize', () => state.screen === 'game' && layoutStage());
     window.addEventListener('online', () => setStatus(Net.connected ? 'on' : 'connecting'));
     window.addEventListener('offline', () => setStatus('off'));

@@ -104,6 +104,7 @@
       <div class="you-preview">
         <canvas id="avatar-live" width="144" height="144" aria-hidden="true"></canvas>
         <b id="avatar-live-name" class="pixel">Rex</b>
+        <button id="btn-view" class="btn small" type="button">View dino</button>
       </div>
       <div class="you-fields">
         <label class="field">
@@ -304,6 +305,22 @@
       </div>
     </div>
   </main>
+
+  <!-- DINO VIEWER -->
+  <div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-name" hidden>
+    <div class="viewer-top">
+      <b id="viewer-name" class="pixel">Rex</b>
+      <span id="viewer-hint" class="muted small">Drag to turn</span>
+      <button id="viewer-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+    </div>
+    <div id="viewer-stage" class="viewer-stage"></div>
+    <div class="viewer-controls">
+      <button id="v-duck" class="btn" type="button">▼ Duck</button>
+      <button id="v-dance" class="btn" type="button" aria-pressed="false">♪ Dance</button>
+      <button id="v-jump" class="btn primary" type="button">▲ Jump</button>
+    </div>
+    <p class="muted small viewer-keys">Space jump · ↓ hold to duck · D dance · Esc close</p>
+  </div>
 
   <div id="toast" role="status" aria-live="polite"></div>
 

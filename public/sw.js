@@ -1,5 +1,5 @@
 // Dino Dash service worker: app shell cached so "vs computer" works offline.
-const CACHE = 'dino-dash-v12';
+const CACHE = 'dino-dash-v13';
 const SHELL = [
   '/', '/index.html', '/style.css', '/style-classic.css', '/js/core.js', '/js/render.js', '/js/render3d.js', '/js/app.js', '/manifest.webmanifest',
   '/vendor/three-bundle.js',

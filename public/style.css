@@ -239,3 +239,26 @@ body.offline .online-only { opacity: .55; pointer-events: none; }
 .about details { border-top: 4px dotted var(--soft); padding: 12px 0; max-width: 70ch; }
 .about summary { cursor: pointer; font: 800 0.87rem/1.6 var(--pixel); }
 .about details p { margin: .6rem 0 0; }
+
+/* Dino viewer: a full-screen stage to turn your dino and make it jump, duck and dance. */
+#avatar-live { cursor: pointer; }
+.you-preview #btn-view { margin-top: 2px; }
+body.viewing { overflow: hidden; }
+.viewer {
+  position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; background: #0d0b14;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.viewer-top { display: flex; align-items: center; gap: 14px; padding: 10px 14px; color: #fff; }
+.viewer-top b { font-size: 1.3rem; text-shadow: 2px 2px 0 #000; }
+.viewer-top #viewer-hint { color: #b8b0d4; flex: 1; }
+.viewer-top .icon-btn { margin-left: auto; }
+.viewer-stage { position: relative; flex: 1; min-height: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+.viewer-gl, .viewer-2d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+.viewer-gl:active { cursor: grabbing; }
+.viewer-2d { cursor: default; }
+.viewer-controls { display: flex; gap: 14px; padding: 14px max(14px, env(safe-area-inset-left)) 4px; justify-content: center; }
+.viewer-controls .btn { flex: 1; max-width: 220px; min-height: 64px; font-size: .9rem; touch-action: none; user-select: none; -webkit-user-select: none; }
+.viewer-controls .btn.on { background: var(--accent); color: var(--accent-ink); transform: translateY(3px); }
+#v-dance[aria-pressed="true"] { background: #f4b400; color: #2b1d00; }
+.viewer-keys { text-align: center; color: #8d86ab; margin: 6px 0 10px; }
+body.touch .viewer-keys { display: none; }
