@@ -954,12 +954,12 @@ async function loadAssets() {
   requestAnimationFrame(tickPreview);
 }
 
-window.DinoRender = {
+window.DinoRender3D = {
   Renderer,
   ready: () => assetsReady,
   onReady(cb) { if (assetsReady) cb(); else readyCallbacks.push(cb); },
   thumb: (id) => preview.thumbs.get(id) || '',
   // Spin the chosen avatar in a 2D canvas (the picker's big preview).
-  setLivePreview(canvas, id) { preview.live = canvas; preview.liveId = C.avatarOf(id).id; },
+  setLivePreview(canvas, id) { preview.live = canvas; if (id) preview.liveId = C.avatarOf(id).id; },
 };
 loadAssets();

@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const C = window.DinoCore;
-  const R = window.DinoRender;
+  const R2 = window.DinoRender2D;
   const $ = (s) => document.querySelector(s);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
@@ -103,16 +103,87 @@
   }
   const myName = () => ($('#name').value.trim() || 'Player').slice(0, 16);
 
+  // ---------------- graphics: 3D or classic ----------------
+  // Classic is the original 2D look (main's renderer and stylesheet). The 3D engine and its
+  // models are only downloaded when 3D is picked. Gameplay is identical in both.
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+  const classicThumbs = new Map();
+  function classicDino(color, size, bg) {
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const ctx = c.getContext('2d');
+    ctx.setTransform(size / 56, 0, 0, size / 56, 0, 0);
+    if (bg) { ctx.fillStyle = bg; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(0, 0, 56, 56, 14) : ctx.rect(0, 0, 56, 56); ctx.fill(); }
+    R2.drawDino(ctx, 11, 53, { y: 0, duck: false, alive: true }, color, 0, 1);
+    return c;
+  }
+  const Gfx = {
+    mode: store.get('gfx', '3d') === 'classic' ? 'classic' : '3d',
+    r3: null,
+    loading: null,
+    get is3d() { return this.mode === '3d'; },
+    load3d() {
+      if (!this.loading) {
+        this.loading = import('/js/render3d.js').then(() => {
+          this.r3 = window.DinoRender3D;
+          return new Promise((res) => this.r3.onReady(res));
+        }).catch((e) => { console.warn('3D graphics failed to load', e); toast('3D graphics could not load — using classic.'); setGfx('classic'); });
+      }
+      return this.loading;
+    },
+    thumb(id) {
+      if (this.is3d) return (this.r3 && this.r3.ready() && this.r3.thumb(id)) || '';
+      if (!classicThumbs.has(id)) classicThumbs.set(id, classicDino(C.avatarOf(id).color, 128).toDataURL());
+      return classicThumbs.get(id);
+    },
+  };
+
   // ---------------- avatars ----------------
   function avatarImg(id, cls = 'ava-img') {
     const img = el('img', cls);
     img.alt = '';
     img.dataset.avatar = id;
-    img.src = R.thumb(id) || 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+    img.src = Gfx.thumb(id) || BLANK;
     img.style.setProperty('--ava', C.avatarOf(id).color);
     return img;
   }
-  function refreshThumbs() { for (const img of document.querySelectorAll('img[data-avatar]')) img.src = R.thumb(img.dataset.avatar) || img.src; }
+  function refreshThumbs() { for (const img of document.querySelectorAll('img[data-avatar]')) img.src = Gfx.thumb(img.dataset.avatar) || img.src; }
+
+  // The big "your dino" preview: a spinning 3D model, or the classic dino drawn large.
+  function paintPreview() {
+    const cv = $('#avatar-live');
+    if (Gfx.is3d && Gfx.r3) { Gfx.r3.setLivePreview(cv, state.avatar); return; }
+    if (Gfx.r3) Gfx.r3.setLivePreview(null);
+    if (Gfx.is3d) return; // still loading
+    const size = Math.round(cv.clientWidth * Math.min(devicePixelRatio || 1, 2)) || 288;
+    cv.width = cv.height = size;
+    const ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, size, size);
+    ctx.drawImage(classicDino(C.avatarOf(state.avatar).color, size), 0, 0);
+  }
+  function paintLogo() {
+    const logo = $('#logo-dino');
+    if (Gfx.is3d) { if (Gfx.r3) logo.src = Gfx.r3.thumb('rex'); else return; }
+    else logo.src = classicDino('#f6f0e1', 112, '#3fa34d').toDataURL();
+    document.body.classList.add('assets-ready');
+  }
+
+  function setGfx(mode) {
+    Gfx.mode = mode === 'classic' ? 'classic' : '3d';
+    store.set('gfx', Gfx.mode);
+    document.documentElement.dataset.gfx = Gfx.mode;
+    $('#css-3d').disabled = !Gfx.is3d;
+    $('#css-classic').disabled = Gfx.is3d;
+    for (const b of document.querySelectorAll('.gfx-switch button')) b.setAttribute('aria-pressed', String(b.dataset.gfx === Gfx.mode));
+    const done = () => {
+      refreshThumbs();
+      paintPreview();
+      paintLogo();
+      if (state.screen === 'game') layoutStage();
+    };
+    done();
+    if (Gfx.is3d) Gfx.load3d().then(() => { if (Gfx.is3d) done(); });
+  }
 
   // The avatar picker. In a room, an avatar another person holds is locked; one a computer
   // player holds can still be taken (that computer player moves to a free one).
@@ -145,7 +216,7 @@
     state.avatar = id;
     store.set('avatar', id);
     Net.send({ t: 'avatar', avatar: id });
-    R.setLivePreview($('#avatar-live'), id);
+    paintPreview();
     $('#avatar-live-name').textContent = C.avatarOf(id).name;
     renderPicker($('#avatar-grid'), null);
   }
@@ -490,7 +561,12 @@
     }
   }
 
-  let renderer;
+  // One renderer per look, each on its own canvas (a canvas can't switch WebGL ↔ 2D).
+  let renderer2d = null, renderer3d = null;
+  function activeRenderer() {
+    if (Gfx.is3d && Gfx.r3 && Gfx.r3.ready()) return renderer3d || (renderer3d = new Gfx.r3.Renderer($('#canvas'), $('#hud')));
+    return renderer2d || (renderer2d = new R2.Renderer($('#canvas2d')));
+  }
   function startSession(opts) {
     Sound.init();
     state.session = new Session(opts);
@@ -525,19 +601,34 @@
   }
 
   // ---------------- game loop + input ----------------
+  let lastRenderer = null;
   function frame() {
     requestAnimationFrame(frame);
     if (state.screen !== 'game' || !state.session) return;
     state.session.update();
-    renderer.draw(state.session.view());
+    const r = activeRenderer();
+    if (r !== lastRenderer) { lastRenderer = r; layoutStage(); }
+    r.draw(state.session.view());
   }
 
   function layoutStage() {
-    const stage = $('#stage'), canvas = $('#canvas');
+    const stage = $('#stage');
     const W = stage.clientWidth, H = stage.clientHeight;
-    // Fill the whole stage; the 3D camera adapts to its shape.
-    for (const c of [canvas, $('#hud')]) { c.style.width = W + 'px'; c.style.height = H + 'px'; }
-    renderer.resize();
+    const r = activeRenderer();
+    const three = r === renderer3d;
+    $('#canvas').hidden = $('#hud').hidden = !three;
+    $('#canvas2d').hidden = three;
+    if (three) {
+      // Fill the whole stage; the 3D camera adapts to its shape.
+      for (const c of [$('#canvas'), $('#hud')]) { c.style.width = W + 'px'; c.style.height = H + 'px'; }
+    } else {
+      // Classic: keep at least ~520 logical units of track visible, even in portrait.
+      const h = Math.min(H, (W * R2.VIEW_H) / (W < 600 ? 460 : 520));
+      const c = $('#canvas2d');
+      c.style.width = W + 'px';
+      c.style.height = Math.floor(h) + 'px';
+    }
+    r.resize();
   }
 
   function press() { if (state.session) { Sound.init(); state.session.input.jump = true; } }
@@ -589,15 +680,10 @@
   // ---------------- wiring ----------------
   function init() {
     document.body.classList.toggle('touch', matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
-    renderer = new R.Renderer($('#canvas'), $('#hud'));
     renderPicker($('#avatar-grid'), null);
-    R.setLivePreview($('#avatar-live'), state.avatar);
     $('#avatar-live-name').textContent = C.avatarOf(state.avatar).name;
-    R.onReady(() => {
-      refreshThumbs();
-      $('#logo-dino').src = R.thumb('rex');
-      document.body.classList.add('assets-ready');
-    });
+    for (const b of document.querySelectorAll('.gfx-switch button')) b.onclick = () => setGfx(b.dataset.gfx);
+    setGfx(Gfx.mode);
 
     $('#name').value = store.get('name', '');
     $('#name').addEventListener('change', saveName);

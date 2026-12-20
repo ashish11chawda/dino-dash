@@ -290,5 +290,6 @@
     }
   }
 
-  window.DinoRender = { Renderer, drawDino, shade, VIEW_H };
+  // Classic 2D graphics. DinoRender is kept for scripts/og-src.html.
+  window.DinoRender2D = window.DinoRender = { Renderer, drawDino, shade, VIEW_H };
 })();

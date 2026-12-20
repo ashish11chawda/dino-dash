@@ -63,7 +63,12 @@ h3 { font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color:
 
 .screen { max-width: 1000px; margin: 0 auto; padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 28px max(18px, env(safe-area-inset-left)); }
 .brand { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
-.brand > div { flex: 1; }
+.brand > div:not(.brand-side) { flex: 1; }
+.brand-side { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.gfx-switch { display: inline-flex; margin: 4px; box-shadow: 0 -4px 0 0 var(--line), 0 4px 0 0 var(--line), -4px 0 0 0 var(--line), 4px 0 0 0 var(--line); }
+.gfx-switch button { font: 800 .78rem/1 var(--pixel); text-transform: uppercase; border: 0; padding: 8px 11px; background: var(--card); color: var(--muted); cursor: pointer; }
+.gfx-switch button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); text-shadow: 1px 1px 0 var(--accent-dark); }
+.lobby-head .gfx-switch { margin-left: auto; }
 .brand .tag { margin: 0; color: var(--muted); }
 #logo-dino {
   width: 64px; height: 64px; background: var(--accent); padding: 2px;
@@ -172,7 +177,7 @@ input:focus, select:focus { outline: 4px solid var(--accent); outline-offset: 4p
 /* Game */
 #game { max-width: none; padding: 0; height: 100%; height: 100dvh; display: flex; flex-direction: column; background: #0d0b14; }
 #stage { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
-#canvas { display: block; }
+#canvas, #canvas2d { display: block; }
 #hud { position: absolute; top: 0; left: 0; pointer-events: none; }
 .game-top { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; gap: 14px; z-index: 2; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; background: rgba(42, 31, 20, .6); color: #fff; font-size: 1rem; cursor: pointer; margin: 4px; --line: #000; }
