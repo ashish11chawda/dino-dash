@@ -79,10 +79,13 @@
     ctx.fillStyle = '#1b1b1b'; ctx.beginPath(); ctx.arc(x + 1, y, 1.7, 0, 7); ctx.fill();
   }
 
-  function drawBird(ctx, sx, groundY, o, frame, night) {
+  // breath: 0..1, how far its (harmless) fire reaches; 0 when it's close to the dinos.
+  function drawBird(ctx, sx, groundY, o, frame, night, breath = 0) {
     const body = mix('#6d5a7b', '#b7a6c9', night), wing = shade(body, -0.2);
     ctx.save();
-    ctx.translate(Math.round(sx), Math.round(groundY - o.y - o.h));
+    // Mirrored, so it faces left: it's flying at the dinos.
+    ctx.translate(Math.round(sx) + o.w, Math.round(groundY - o.y - o.h));
+    ctx.scale(-1, 1);
     ctx.fillStyle = wing;
     if (frame % 2) tri(ctx, 13, 11, 29, 11, 18, -7); else tri(ctx, 13, 13, 29, 13, 21, 27);
     ctx.fillStyle = body;
@@ -92,6 +95,12 @@
     tri(ctx, 30, 6, 24, 1, 33, 5);
     ctx.fillStyle = '#e8a33d'; tri(ctx, 37, 8, 46, 11, 37, 13);
     ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(34, 9, 1.6, 0, 7); ctx.fill();
+    if (breath > 0.05) {
+      const L = 34 * breath, flick = (frame % 2) * 2;
+      ctx.fillStyle = '#ff5a1f'; tri(ctx, 45, 7 - flick, 45 + L, 10.5, 45, 14 + flick);
+      ctx.fillStyle = '#ffb02e'; tri(ctx, 45, 8.5, 45 + L * 0.7, 10.5 + flick * 0.5, 45, 12.5);
+      ctx.fillStyle = '#fff3a0'; tri(ctx, 45, 9.5, 45 + L * 0.35, 10.5, 45, 11.5);
+    }
     ctx.restore();
   }
 
@@ -137,6 +146,25 @@
     ctx.textBaseline = 'alphabetic';
   }
 
+  // A label pinned to the edge of the screen for a racer who is out of sight.
+  function edgeTag(ctx, text, x, y, color, right) {
+    ctx.font = '600 9px system-ui, sans-serif';
+    const w = ctx.measureText(text).width + 8;
+    tag(ctx, text, right ? x : x + w, y, color, false);
+  }
+
+  // Speed lines trailing a boosting dino.
+  function drawStreaks(ctx, x, groundY, y, tick, alpha) {
+    ctx.save();
+    ctx.globalAlpha = 0.7 * alpha;
+    ctx.fillStyle = '#ffc93c';
+    for (let i = 0; i < 4; i++) {
+      const len = 16 + hash(i * 13 + (tick >> 2)) * 26;
+      ctx.fillRect(x - len - 4 + ((tick * 3 + i * 9) % 8), groundY - y - 8 - i * 9, len, 2);
+    }
+    ctx.restore();
+  }
+
   class Renderer {
     constructor(canvas) {
       this.canvas = canvas;
@@ -151,18 +179,24 @@
       this.canvas.height = Math.max(1, Math.round(rect.height * dpr));
       // Fit at least MIN_W units of track across and VIEW_H units of scene; any spare height
       // becomes extra sky above and ground below, so the canvas can fill the whole screen.
+      // Touch buttons floating over the bottom don't count: the scene fits above them and the
+      // ground simply carries on underneath.
       const minW = rect.width < 600 ? 460 : 520;
-      this.scale = Math.min(this.canvas.height / VIEW_H, this.canvas.width / minW);
+      const inset = Math.min(this.inset || 0, rect.height * 0.4) * dpr;
+      this.scale = Math.min((this.canvas.height - inset) / VIEW_H, this.canvas.width / minW);
       this.w = this.canvas.width / this.scale;
       this.h = this.canvas.height / this.scale;
-      this.oy = Math.max(0, (this.h - VIEW_H) * 0.6);
+      this.oy = Math.max(0, ((this.canvas.height - inset) / this.scale - VIEW_H) * 0.6);
     }
 
-    // view: { world, players:[{id,name,color,y,duck,alive,score,me}], me, countdown, banner, hi }
+    // view: { world, dist, night, players:[{id,name,color,y,duck,alive,score,me,ahead}], countdown, banner, hi, boost }
+    // `dist` is where the camera is: your own dino's distance, which runs ahead of
+    // world.dist once you've boosted.
     draw(view) {
       const { ctx } = this;
       const world = view.world;
-      const night = world.night;
+      const D = view.dist ?? world.dist;
+      const night = view.night ?? world.night;
       const oy = this.oy || 0;
       ctx.setTransform(this.scale, 0, 0, this.scale, 0, oy * this.scale);
       const W = this.w, bottom = (this.h || VIEW_H) - oy;
@@ -176,7 +210,7 @@
       const sunX = multi ? W - 200 : W - 90;
       if (night > 0.05) {
         ctx.fillStyle = `rgba(255,255,255,${0.85 * night})`;
-        const off = world.dist * 0.02;
+        const off = D * 0.02;
         for (let i = 0; i < 40; i++) {
           const sx = ((hash(i * 31) * 1400 - off) % 1400 + 1400) % 1400;
           if (sx < W) ctx.fillRect(sx, hash(i * 17) * 120 + 6, 1.5, 1.5);
@@ -192,7 +226,7 @@
 
       // Clouds (parallax)
       ctx.fillStyle = night > 0.5 ? 'rgba(200,205,230,0.18)' : 'rgba(255,255,255,0.85)';
-      const cOff = world.dist * 0.18, seg = 260;
+      const cOff = D * 0.18, seg = 260;
       for (let k = Math.floor(cOff / seg); k * seg - cOff < W + seg; k++) {
         if (hash(k * 3 + 1) < 0.45) continue;
         const cx = k * seg - cOff + hash(k) * 120, cy = 30 + hash(k * 5) * 70;
@@ -203,7 +237,7 @@
 
       // Distant hills
       ctx.fillStyle = mix('#cfe0c3', '#252a45', night);
-      const hOff = world.dist * 0.35;
+      const hOff = D * 0.35;
       ctx.beginPath(); ctx.moveTo(0, L.top);
       for (let x = 0; x <= W + 20; x += 20) {
         const wx = (x + hOff) / 90;
@@ -223,7 +257,7 @@
       }
       ctx.globalAlpha = 1;
       ctx.fillStyle = lineCol;
-      const pOff = world.dist;
+      const pOff = D;
       const pebbleDepth = Math.max(30, bottom - GROUND - 14);
       for (let k = Math.floor(pOff / 24); k * 24 - pOff < W; k++) {
         const r = hash(k * 7 + 3);
@@ -240,26 +274,46 @@
       const tags = [];
       for (let k = L.lanes.length - 1; k >= 0; k--) {
         const { p, g, dx } = L.lanes[k];
+        // Birds fly at each lane's dino, so they're placed by that dino's own distance.
+        const laneDist = p.alive ? world.dist + (p.ahead || 0) : D;
         for (const o of world.course.obstacles) {
-          const sx = o.x - world.dist + dx;
-          if (sx > W + 10) break;
+          if (o.x - D + dx > W + 10) break; // a bird ahead is never left of its base x
+          const sx = C.obstacleX(o, laneDist) - D + dx;
+          if (sx > W + 10) continue;
           if (sx + o.w < -10) continue;
-          if (o.type === 'bird') drawBird(ctx, sx, g, o, frame, night);
+          if (o.type === 'bird') {
+            // Fire comes in bursts and dies down as it nears this lane's dino.
+            const cyc = (world.tick / 100 + hash(o.id)) % 1;
+            const near = Math.max(0, Math.min(1, (sx - (C.DINO_X + dx + (laneDist - D)) - 220) / 120));
+            drawBird(ctx, sx, g, o, frame, night, cyc < 0.5 ? Math.min(1, Math.sin(Math.PI * cyc / 0.5) * 1.6) * near : 0);
+          }
           else drawCactus(ctx, sx, g, o, night);
         }
-        // A crashed dino stays where it fell and drifts away to the left.
-        let x = C.DINO_X + dx, alpha = 1;
+        // Each dino sits at its own distance; a crashed one stays where it fell and drifts left.
+        let x = C.DINO_X + dx + (world.dist + (p.ahead || 0) - D), alpha = 1;
         if (!p.alive) {
-          if (p.deathDist != null) { x -= world.dist - p.deathDist; alpha = solo ? Math.max(0.25, 1 - (world.tick - (p.deathTick || 0)) / 60) : 0.55; }
+          if (p.deathDist != null) { x = C.DINO_X + dx - (D - p.deathDist); alpha = solo ? Math.max(0.25, 1 - (world.tick - (p.deathTick || 0)) / 60) : 0.55; }
           else alpha = Math.max(0, 0.6 - (world.tick - (p.deathTick || 0)) / 90);
         }
-        if (alpha <= 0 || x < -70) continue;
+        if (alpha <= 0) continue;
+        if (x < -70 || x > W + 10) {
+          // Out of sight behind (or ahead of) you: pin a label to that edge of its lane.
+          if (p.alive && !solo) tags.push({ p, x, y: g - 30, alpha: 0.85, edge: x < 0 ? 'left' : 'right' });
+          continue;
+        }
+        if (p.alive && C.isBoosting(p, world.tick)) drawStreaks(ctx, x, g, p.y, world.tick, alpha);
         drawDino(ctx, x, g, p, p.color, runFrame + (p.me ? 0 : (p.slot || 0)), alpha);
         if (!solo) tags.push({ p, x, y: g - p.y - 22, alpha });
       }
       // Name tags left of each dino, drawn last so dinos never hide them.
       for (const t of tags) {
         ctx.globalAlpha = t.alpha;
+        if (t.edge) {
+          const nm = t.p.name.length > 8 ? t.p.name.slice(0, 7) + '…' : t.p.name;
+          if (t.edge === 'left') edgeTag(ctx, '◀ ' + nm, 4, t.y, t.p.color, false);
+          else edgeTag(ctx, nm + ' ▶', W - 4, t.y, t.p.color, true);
+          continue;
+        }
         tag(ctx, t.p.me ? 'You' : (t.p.name.length > 10 ? t.p.name.slice(0, 9) + '…' : t.p.name) + (t.p.alive ? '' : ' ✕'), t.x + 4, t.y, t.p.me ? '#2b2b2b' : t.p.color, t.p.me);
       }
       ctx.globalAlpha = 1;
@@ -270,6 +324,35 @@
       }
 
       this.hud(view, night);
+    }
+
+    // Boost charges under the score: a bolt per charge, a draining bar while boosting,
+    // and a nudge when night comes and a charge is waiting.
+    boostHud(view, ink) {
+      const b = view.boost;
+      if (!b || view.countdown > 0) return;
+      const { ctx } = this;
+      const x = this.w - 12, y = 30 + (view.players.length > 1 ? 6 + view.players.filter((p) => !p.gone).length * 13 + 6 : 0);
+      ctx.textAlign = 'right';
+      ctx.font = 'bold 11px system-ui, sans-serif';
+      if (b.left > 0) {
+        ctx.fillStyle = 'rgba(0,0,0,0.25)'; rr(ctx, x - 90, y, 90, 8, 4);
+        ctx.fillStyle = '#ff9f1c'; rr(ctx, x - 90, y, Math.max(8, 90 * b.left), 8, 4);
+        ctx.fillStyle = ink; ctx.fillText('⚡ BOOST', x, y + 11);
+        return;
+      }
+      ctx.fillStyle = ink;
+      ctx.globalAlpha = b.charges ? 1 : 0.5;
+      ctx.fillText(b.charges ? '⚡'.repeat(Math.min(b.charges, 5)) + (b.charges > 5 ? ' ×' + b.charges : '') : '⚡ 0', x, y);
+      ctx.globalAlpha = 1;
+      if (b.ready) {
+        ctx.fillStyle = '#ffc93c';
+        ctx.fillText(view.hints.boost, x, y + 14);
+      } else if (b.charges && !b.night) {
+        ctx.globalAlpha = 0.6;
+        ctx.fillText('Boost at night', x, y + 14);
+        ctx.globalAlpha = 1;
+      }
     }
 
     hud(view, night) {
@@ -318,6 +401,8 @@
         ctx.globalAlpha = 1;
       }
 
+      this.boostHud(view, ink);
+
       // Countdown / banners sit in the scene's sky.
       ctx.setTransform(this.scale, 0, 0, this.scale, 0, (this.oy || 0) * this.scale);
       ctx.textAlign = 'center';
@@ -327,7 +412,7 @@
         ctx.fillStyle = ink;
         ctx.fillText(n > 3 ? 'Ready' : String(n), W / 2, 60);
         ctx.font = '13px system-ui, sans-serif';
-        ctx.fillText('Jump: Space / ↑ / tap   ·   Duck: ↓ / hold DUCK', W / 2, 128);
+        ctx.fillText(view.hints.controls, W / 2, 128);
       } else if (view.countdown > -700) {
         ctx.font = 'bold 56px system-ui, sans-serif';
         ctx.fillStyle = ink;

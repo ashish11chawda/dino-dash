@@ -111,12 +111,17 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .touch-btn span { font-size: .75rem; letter-spacing: .15em; opacity: .75; }
 .touch-btn.on { background: var(--accent); }
 #btn-jump { flex: 1.6; }
+#btn-boost { flex: .9; opacity: .45; }
+#btn-boost[hidden] { display: none; }
+#btn-boost.ready { opacity: 1; background: #f4b400; color: #2b1d00; }
+#btn-boost.on { opacity: 1; background: #ff7f11; }
 body.touch #touch-controls { display: flex; }
 @media (orientation: portrait) { body.touch #rotate-hint { display: block; } }
 @media (orientation: landscape) and (max-height: 520px) {
   body.touch #touch-controls { position: absolute; left: 0; right: 0; bottom: 0; background: transparent; pointer-events: none; }
   body.touch .touch-btn { pointer-events: auto; flex: 0 0 120px; min-height: 76px; background: rgba(30,34,48,.35); }
   body.touch #touch-controls { justify-content: space-between; }
+  body.touch #btn-boost { flex: 0 0 96px; }
 }
 
 .overlay { position: absolute; inset: 0; background: rgba(10,12,20,.55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 5; }

@@ -35,6 +35,8 @@
     point() { this.beep(880, 1320, 0.12, 'triangle', 0.05); },
     count() { this.beep(440, 440, 0.09, 'triangle', 0.05); },
     go() { this.beep(660, 1100, 0.2, 'triangle', 0.06); },
+    boost() { this.beep(300, 1400, 0.35, 'sawtooth', 0.05); },
+    charge() { this.beep(990, 1480, 0.1, 'triangle', 0.04); },
   };
 
   // ---------------- small UI helpers ----------------
@@ -308,13 +310,16 @@
     start(m) {
       $('#results').hidden = true;
       startSession({
-        mode: 'net', seed: m.seed, startAt: m.startAt, entrants: m.entrants, meId: Net.id,
+        mode: 'net', gameId: m.g, seed: m.seed, startAt: m.startAt, entrants: m.entrants, meId: Net.id,
         spectate: !!m.spectate, botLevel: m.botLevel,
       });
     },
-    snap(m) { if (state.session && state.session.mode === 'net') state.session.onSnap(m); },
-    died(m) { if (state.session && state.session.mode === 'net') state.session.onDied(m); },
-    results(m) { if (state.session && state.session.mode === 'net') state.session.finish(m.ranking); },
+    // In-race messages carry their race's id; anything from another race is ignored.
+    snap(m) { const s = raceOf(m); if (s) s.onSnap(m); },
+    died(m) { const s = raceOf(m); if (s) s.onDied(m); },
+    boost(m) { const s = raceOf(m); if (s) s.onBoost(m); },
+    boostNo(m) { const s = raceOf(m); if (s) s.onBoostDenied(m); },
+    results(m) { const s = raceOf(m); if (s) s.finish(m.ranking); },
     error(m) {
       toast(m.msg);
       if (!state.room) history.replaceState(null, '', '/');
@@ -322,6 +327,23 @@
     left() { leftRoom(); },
     kicked() { leftRoom(); toast('The host removed you from the room.'); },
   };
+
+  // Control hints in the words of the device: keys on a keyboard, buttons on a touch screen.
+  function controlHints() {
+    return document.body.classList.contains('touch')
+      ? { controls: 'Jump: tap   ·   Duck: hold DUCK   ·   Boost at night: tap ⚡', boost: 'Tap ⚡ to boost!' }
+      : { controls: 'Jump: Space / ↑ / tap   ·   Duck: ↓ / hold DUCK   ·   Boost at night: B / →', boost: 'Press B to boost!' };
+  }
+
+  function raceOf(m) {
+    const s = state.session;
+    return s && s.mode === 'net' && s.gameId === m.g ? s : null;
+  }
+
+  function newGameId() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
 
   function leftRoom() {
     state.room = null;
@@ -421,6 +443,7 @@
   class Session {
     constructor(o) {
       this.mode = o.mode;
+      this.gameId = o.gameId;
       this.world = new C.World(o.seed);
       this.clock = o.mode === 'net' ? () => Net.now() : () => Date.now();
       this.startAt = o.startAt;
@@ -429,6 +452,7 @@
       o.entrants.forEach((e, i) => this.players.set(e.id, {
         id: e.id, name: e.name, avatar: e.avatar, color: e.color || C.avatarOf(e.avatar).color, bot: e.bot, slot: i,
         y: 0, ty: 0, duck: false, alive: true, score: 0, deathTick: 0, deathDist: null, me: e.id === this.meId,
+        ahead: 0, tahead: 0, boostEnd: 0,
       }));
       if (!this.players.has(this.meId)) this.meId = null;
       this.dino = this.meId ? C.newDino() : null;
@@ -437,7 +461,9 @@
         let i = 0;
         for (const e of o.entrants) if (e.bot) this.bots.set(e.id, { dino: C.newDino(), ai: new C.Bot(o.botLevel, o.seed + 977 * ++i) });
       }
-      this.input = { jump: false, duck: false };
+      this.input = { jump: false, duck: false, boost: false };
+      this.viewAhead = 0; // how far ahead of the shared distance the camera sits
+      this.charges = 0;
       this.over = false;
       this.lastCount = null;
       this.lastMilestone = 0;
@@ -453,7 +479,7 @@
       if (left > 0) {
         const n = Math.ceil(left / 1000);
         if (n !== this.lastCount && n <= 3) { this.lastCount = n; Sound.count(); }
-        this.input.jump = false;
+        this.input.jump = this.input.boost = false;
         return;
       }
       if (this.lastCount !== 0) { this.lastCount = 0; Sound.go(); }
@@ -465,15 +491,21 @@
         if (d && d.alive) {
           const wasGround = C.onGround(d);
           const died = C.stepDino(d, this.input, this.world);
-          this.input.jump = false;
+          this.input.jump = this.input.boost = false;
           if (wasGround && d.vy > 0) Sound.jump();
+          if (d.boostStart === this.world.tick) {
+            Sound.boost();
+            if (navigator.vibrate) navigator.vibrate(40);
+            if (this.mode === 'net') Net.send({ t: 'boost', g: this.gameId, k: this.world.tick });
+          }
           if (died) this.onMyDeath();
           else if (this.mode === 'net' && this.world.tick % 3 === 0) {
-            Net.send({ t: 'state', k: this.world.tick, y: Math.round(d.y), d: C.isDucking(d) ? 1 : 0 });
+            Net.send({ t: 'state', g: this.gameId, k: this.world.tick, y: Math.round(d.y), d: C.isDucking(d) ? 1 : 0 });
           }
         }
         for (const [id, b] of this.bots) {
           if (C.stepDino(b.dino, b.ai.decide(b.dino, this.world), this.world)) this.markDead(id, b.dino.deathTick, b.dino.deathDist);
+          if (b.dino.boostStart === this.world.tick) this.players.get(id).boostEnd = b.dino.boostEnd;
         }
         if (this.mode === 'local' && !this.alive()) { this.finishLocal(); break; }
       }
@@ -481,24 +513,39 @@
     }
 
     sync() {
-      const score = this.world.score;
+      const w = this.world;
       for (const p of this.players.values()) {
         if (p.me) {
           const d = this.dino;
           p.y = d.y; p.duck = C.isDucking(d); p.alive = d.alive;
-          p.score = d.alive ? score : C.scoreOf(d.deathDist);
+          p.ahead = d.ahead; p.boostEnd = d.boostEnd;
+          p.score = d.alive ? C.scoreOf(C.distOf(d, w)) : C.scoreOf(d.deathDist);
         } else if (this.bots.has(p.id)) {
           const d = this.bots.get(p.id).dino;
-          p.y = d.y; p.duck = C.isDucking(d);
-          if (p.alive) p.score = score;
+          p.y = d.y; p.duck = C.isDucking(d); p.ahead = d.ahead;
+          if (p.alive) p.score = C.scoreOf(C.distOf(d, w));
         } else {
           p.y += (p.ty - p.y) * 0.5;
-          if (p.alive) p.score = score;
+          p.ahead += (p.tahead - p.ahead) * 0.3;
+          if (p.alive) p.score = C.scoreOf(w.dist + p.ahead);
         }
       }
-      if (this.dino && this.dino.alive) {
-        const m = Math.floor(score / 100);
+      // The camera rides with your dino. Once you're out it eases over to the leader.
+      const me = this.meId && this.players.get(this.meId);
+      if (me && me.alive) this.viewAhead = me.ahead;
+      else {
+        let lead = null;
+        for (const p of this.players.values()) if (p.alive && !p.gone && (!lead || p.ahead > lead.ahead)) lead = p;
+        const target = lead ? lead.ahead : this.viewAhead;
+        this.viewAhead += (target - this.viewAhead) * 0.04;
+      }
+      const d = this.dino;
+      if (d && d.alive) {
+        const m = Math.floor(me.score / 100);
         if (m > this.lastMilestone) { this.lastMilestone = m; Sound.point(); }
+        const c = C.boostCharges(d.boostsUsed, w.tick);
+        if (c > this.charges) Sound.charge();
+        this.charges = c;
       }
     }
 
@@ -510,7 +557,7 @@
       if (s > this.hi) { this.hi = s; store.set('hi', s); this.newHi = true; }
       this.players.get(this.meId).deathTick = d.deathTick;
       this.players.get(this.meId).deathDist = d.deathDist;
-      if (this.mode === 'net') Net.send({ t: 'dead', tick: d.deathTick, dist: d.deathDist });
+      if (this.mode === 'net') Net.send({ t: 'dead', g: this.gameId, tick: d.deathTick, dist: d.deathDist });
     }
 
     markDead(id, tick, dist) {
@@ -523,14 +570,41 @@
     }
 
     onSnap(m) {
-      for (const [id, y, duck, alive] of m.p) {
+      for (const [id, y, duck, alive, ahead] of m.p) {
         const p = this.players.get(id);
         if (!p || p.me) continue;
         p.ty = y; p.duck = !!duck;
-        if (!alive && p.alive) { p.alive = false; p.deathTick = this.world.tick; p.deathDist = this.world.dist; }
+        if (ahead != null) p.tahead = ahead;
+        if (!alive && p.alive) { p.alive = false; p.deathTick = this.world.tick; p.deathDist = this.world.dist + p.ahead; }
       }
     }
     onDied(m) { if (m.id !== this.meId) this.markDead(m.id, this.world.tick, m.dist); }
+    onBoost(m) {
+      const p = this.players.get(m.id);
+      if (p && !p.me) p.boostEnd = m.k + C.BOOST_TICKS;
+    }
+    // The server turned down a boost this client started (it disagreed about the rules,
+    // e.g. a clock far out of step). Take back the distance it gave.
+    onBoostDenied(m) {
+      const d = this.dino;
+      if (!d || !d.alive || d.boostEnd !== m.k + C.BOOST_TICKS) return;
+      const ran = Math.max(0, Math.min(this.world.tick, d.boostEnd) - m.k + 1);
+      d.ahead = Math.max(0, d.ahead - C.boostExtra(this.world.speed) * ran);
+      d.boostEnd = 0;
+      toast('Boost not allowed by the server.');
+    }
+
+    boostInfo() {
+      const d = this.dino;
+      if (!d || !d.alive) return null;
+      const w = this.world;
+      return {
+        charges: C.boostCharges(d.boostsUsed, w.tick),
+        left: d.alive && C.isBoosting(d, w.tick) ? (d.boostEnd - w.tick) / C.BOOST_TICKS : 0,
+        ready: C.canBoost(d, w),
+        night: C.nightAt(C.distOf(d, w)) >= 0.5,
+      };
+    }
 
     finishLocal() {
       const ranking = [...this.players.values()]
@@ -559,7 +633,13 @@
       } else if (me && others > 0 && this.alive() === 1 && countdown < 0) {
         banner = '🏆 Last dino standing!'; sub = 'Keep running for a high score';
       }
-      return { world: this.world, players: [...this.players.values()], countdown, banner, subBanner: sub, hi: this.hi };
+      const dist = this.world.dist + this.viewAhead;
+      const myDino = this.dino && this.dino.alive ? this.dino : null;
+      return {
+        world: this.world, players: [...this.players.values()], countdown, banner, subBanner: sub, hi: this.hi,
+        dist, night: C.nightAt(dist), speed: myDino ? C.speedOf(myDino, this.world) : this.world.speed,
+        boost: this.boostInfo(), hints: controlHints(),
+      };
     }
   }
 
@@ -610,7 +690,23 @@
     state.session.update();
     const r = activeRenderer();
     if (r !== lastRenderer) { lastRenderer = r; layoutStage(); }
-    r.draw(state.session.view());
+    const view = state.session.view();
+    r.draw(view);
+    paintBoostButton(view.boost);
+  }
+
+  // The touch ⚡ button shows how many charges you hold and lights up when one can be used.
+  let boostBtnKey = '';
+  function paintBoostButton(b) {
+    const key = b ? `${b.charges}|${b.ready}|${b.left > 0}` : '';
+    if (key === boostBtnKey) return;
+    boostBtnKey = key;
+    const bb = $('#btn-boost');
+    bb.hidden = !b;
+    if (!b) return;
+    bb.classList.toggle('ready', b.ready);
+    bb.classList.toggle('on', b.left > 0);
+    bb.querySelector('span').textContent = b.left > 0 ? 'BOOST!' : `BOOST ×${b.charges}`;
   }
 
   function layoutStage() {
@@ -629,11 +725,22 @@
       c.style.width = W + 'px';
       c.style.height = H + 'px';
     }
+    r.inset = controlsInset(stage);
     r.resize();
+  }
+
+  // On phones held sideways the touch buttons float over the bottom of the stage. Return how
+  // many CSS px they cover, so the renderer can keep the dinos above them (0 otherwise).
+  function controlsInset(stage) {
+    const tc = $('#touch-controls');
+    if (getComputedStyle(tc).position !== 'absolute' || !tc.offsetHeight) return 0;
+    const top = Math.min(...[...tc.querySelectorAll('.touch-btn')].filter((b) => !b.hidden && b.offsetHeight).map((b) => b.getBoundingClientRect().top));
+    return Number.isFinite(top) ? Math.max(0, stage.getBoundingClientRect().bottom - top + 6) : 0;
   }
 
   function press() { if (state.session) { Sound.init(); state.session.input.jump = true; } }
   function duck(on) { if (state.session) state.session.input.duck = on; $('#btn-duck').classList.toggle('on', on); }
+  function boost() { if (state.session) { Sound.init(); state.session.input.boost = true; } }
 
   function bindInput() {
     window.addEventListener('keydown', (e) => {
@@ -643,6 +750,9 @@
         if (!e.repeat) { press(); Fullscreen.enter(); } // retry if the start didn't get fullscreen
       } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
         e.preventDefault(); duck(true);
+      } else if (e.code === 'KeyB' || e.code === 'ArrowRight' || e.code === 'KeyD') {
+        e.preventDefault();
+        if (!e.repeat) boost();
       } else if (e.code === 'Enter' && !$('#results').hidden) {
         $('#btn-again').hidden ? $('#btn-back').click() : $('#btn-again').click();
       }
@@ -655,12 +765,13 @@
       if (e.target.closest('button') || !$('#results').hidden) return;
       e.preventDefault(); press();
     });
-    const jb = $('#btn-jump'), db = $('#btn-duck');
+    const jb = $('#btn-jump'), db = $('#btn-duck'), bb = $('#btn-boost');
+    bb.addEventListener('pointerdown', (e) => { e.preventDefault(); boost(); });
     jb.addEventListener('pointerdown', (e) => { e.preventDefault(); jb.classList.add('on'); press(); });
     for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) jb.addEventListener(ev, () => jb.classList.remove('on'));
     db.addEventListener('pointerdown', (e) => { e.preventDefault(); db.setPointerCapture?.(e.pointerId); duck(true); });
     for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) db.addEventListener(ev, () => duck(false));
-    for (const b of [jb, db]) b.addEventListener('contextmenu', (e) => e.preventDefault());
+    for (const b of [jb, db, bb]) b.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('blur', () => duck(false));
   }
 
@@ -713,7 +824,7 @@
       // Computer players take the other avatars, so nobody shares one.
       const free = C.AVATARS.filter((a) => a.id !== state.avatar).sort(() => Math.random() - 0.5);
       for (let i = 0; i < bots; i++) entrants.push({ id: 'b' + i, name: '🤖 ' + names[i], avatar: free[i].id, bot: true });
-      startSession({ mode: 'local', seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value });
+      startSession({ mode: 'local', gameId: newGameId(), seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value });
       state.lastSolo = bots;
     };
     $('#btn-solo').onclick = () => { Fullscreen.wanted = true; Fullscreen.enter(); solo(+$('#s-bots').value); };

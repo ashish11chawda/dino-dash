@@ -24,6 +24,13 @@
   const BIRD_MIN_DIST = 7000;
   const NIGHT_EVERY = 25000;
 
+  // Speed boost: earned by staying alive, usable only at night. Each one adds BOOST_MULT - 1
+  // of the current speed for BOOST_TICKS, so a boosted dino pulls ahead of the pack (and
+  // meets the course's obstacles sooner). Charges belong to one race and die with it.
+  const BOOST_TICKS = 10 * TICK_RATE;      // 10 s
+  const BOOST_EARN_TICKS = 20 * TICK_RATE; // one charge per 20 s alive
+  const BOOST_MULT = 1.35;
+
   // Ten avatars, one per seat (rooms hold up to 10), so no two players in a room ever share one.
   // `model` is a CC0 Quaternius dinosaur in /models; `color` tints it and marks the player in the UI.
   const AVATARS = [
@@ -47,6 +54,14 @@
   const STAND_BOXES = [{ x: 10, y: 0, w: 22, h: 32 }, { x: 22, y: 30, w: 20, h: 15 }];
   const DUCK_BOXES = [{ x: 2, y: 0, w: 38, h: 20 }, { x: 36, y: 10, w: 18, h: 14 }];
   const BIRD_LEVELS = [8, 30, 58]; // low: jump it · mid: duck (or jump) · high: just keep running
+  // Birds (dragons) fly at the dinos at this fraction of the running speed. A bird's `x` is
+  // where it meets a dino; before that it's further ahead, after it further behind. Where it
+  // is depends on the distance of the dino looking at it (distOf), so a boosted dino still
+  // meets every bird exactly where the course put it, never on top of a cactus.
+  const BIRD_FLY = 0.3;
+  function obstacleX(o, dist) {
+    return o.type === 'bird' ? o.x + BIRD_FLY * (o.x - (dist + DINO_X)) : o.x;
+  }
 
   function mulberry32(a) {
     return function () {
@@ -62,6 +77,18 @@
   }
 
   function scoreOf(dist) { return Math.floor(dist / 10); }
+
+  // 0 = day, 1 = night, eased at the edges of each phase
+  function nightAt(dist) {
+    const phase = dist / NIGHT_EVERY;
+    if (phase < 1) return 0;
+    const inPhase = phase - Math.floor(phase);
+    const isNight = Math.floor(phase) % 2 === 1;
+    const edge = 0.08;
+    let t = 1;
+    if (inPhase < edge) t = inPhase / edge;
+    return isNight ? t : 1 - t;
+  }
 
   class Course {
     constructor(seed) {
@@ -112,48 +139,61 @@
       this.course.trim(this.dist - 300);
     }
     get score() { return scoreOf(this.dist); }
-    get night() {
-      // 0 = day, 1 = night, eased at the edges of each phase
-      const phase = this.dist / NIGHT_EVERY;
-      if (phase < 1) return 0;
-      const inPhase = phase - Math.floor(phase);
-      const isNight = Math.floor(phase) % 2 === 1;
-      const edge = 0.08;
-      let t = 1;
-      if (inPhase < edge) t = inPhase / edge;
-      return isNight ? t : 1 - t;
-    }
+    get night() { return nightAt(this.dist); }
   }
 
+  // `ahead` is how far this dino has pulled ahead of the shared world distance by boosting.
   function newDino() {
-    return { y: 0, vy: 0, duck: false, alive: true, deathTick: -1, deathDist: 0, jumpBuf: 0 };
+    return { y: 0, vy: 0, duck: false, alive: true, deathTick: -1, deathDist: 0, jumpBuf: 0, ahead: 0, boostEnd: 0, boostsUsed: 0 };
   }
+
+  const distOf = (d, world) => world.dist + d.ahead;
+  const isBoosting = (d, tick) => tick < d.boostEnd;
+  // Charges come from time alive in this race: everyone starts at tick 0.
+  const boostCharges = (used, tick) => Math.max(0, Math.floor(tick / BOOST_EARN_TICKS) - used);
+  const boostExtra = (speed) => speed * (BOOST_MULT - 1) * DT;
+  function canBoost(d, world) {
+    return d.alive && !isBoosting(d, world.tick) && boostCharges(d.boostsUsed, world.tick) > 0 && nightAt(distOf(d, world)) >= 0.5;
+  }
+  function speedOf(d, world) { return world.speed * (isBoosting(d, world.tick) ? BOOST_MULT : 1); }
 
   function onGround(d) { return d.y <= 0 && d.vy <= 0; }
   function isDucking(d) { return d.duck && d.y <= 0; }
 
-  function hit(a, ax, ay, o) {
+  function hit(a, ax, ay, o, x) {
     let ox, oy, ow, oh;
-    if (o.type === 'bird') { ox = o.x + 4; ow = o.w - 8; oy = o.y + 4; oh = o.h - 10; }
-    else { ox = o.x + 3; ow = o.w - 6; oy = 0; oh = o.h - 3; }
+    if (o.type === 'bird') { ox = x + 4; ow = o.w - 8; oy = o.y + 4; oh = o.h - 10; }
+    else { ox = x + 3; ow = o.w - 6; oy = 0; oh = o.h - 3; }
     const x1 = ax + a.x, y1 = ay + a.y;
     return x1 < ox + ow && x1 + a.w > ox && y1 < oy + oh && y1 + a.h > oy;
   }
 
   function collides(d, world) {
-    const wx = world.dist + DINO_X;
+    const wx = distOf(d, world) + DINO_X;
     const boxes = isDucking(d) ? DUCK_BOXES : STAND_BOXES;
     for (const o of world.course.obstacles) {
+      // A bird is never behind its base x while still ahead of the pack, so x orders the scan.
       if (o.x > wx + 60) break;
-      if (o.x + o.w < wx) continue;
-      for (const b of boxes) if (hit(b, wx, d.y, o)) return true;
+      const ox = obstacleX(o, wx - DINO_X);
+      if (ox + o.w < wx || ox > wx + 60) continue;
+      for (const b of boxes) if (hit(b, wx, d.y, o, ox)) return true;
     }
     return false;
   }
 
   // Advance one dino by one tick. Call after world.step(). Returns true on the tick it dies.
+  // Sets d.boostStart to world.tick on the tick a boost begins.
   function stepDino(d, input, world) {
     if (!d.alive) return false;
+    if (input.boost && canBoost(d, world)) {
+      d.boostEnd = world.tick + BOOST_TICKS;
+      d.boostStart = world.tick;
+      d.boostsUsed++;
+    }
+    if (isBoosting(d, world.tick)) {
+      d.ahead += boostExtra(world.speed);
+      world.course.ensure(distOf(d, world) + 2500);
+    }
     if (input.jump) d.jumpBuf = JUMP_BUFFER;
     if (d.jumpBuf > 0 && onGround(d)) { d.vy = JUMP_V; d.jumpBuf = 0; }
     else if (d.jumpBuf > 0) d.jumpBuf--;
@@ -166,7 +206,7 @@
     if (collides(d, world)) {
       d.alive = false;
       d.deathTick = world.tick;
-      d.deathDist = world.dist;
+      d.deathDist = distOf(d, world);
       return true;
     }
     return false;
@@ -192,9 +232,20 @@
     }
     decide(d, world) {
       if (!d.alive) return {};
-      const wx = world.dist + DINO_X;
+      // Boost once it's properly night, after a short, random hesitation.
+      const boost = canBoost(d, world) && nightAt(distOf(d, world)) > 0.95 && this.rng() < 0.01;
+      const act = this.act(d, world);
+      if (boost) act.boost = true;
+      return act;
+    }
+    act(d, world) {
+      const wx = distOf(d, world) + DINO_X;
       let o = null;
-      for (const ob of world.course.obstacles) if (ob.x + ob.w > wx) { o = ob; break; }
+      let ox = 0;
+      for (const ob of world.course.obstacles) {
+        ox = obstacleX(ob, wx - DINO_X);
+        if (ox + ob.w > wx) { o = ob; break; }
+      }
       if (!o) return {};
       if (o.id !== this.target) {
         this.target = o.id;
@@ -203,8 +254,9 @@
         this.fumble = this.rng() < this.p.miss * (1 + world.dist / 30000);
         this.done = false;
       }
-      const rel = o.x - wx;
-      const sp = world.speed;
+      const rel = ox - wx;
+      // Closing speed: a bird flies at the pack while the dino runs at it.
+      const sp = speedOf(d, world) * (o.type === 'bird' ? 1 + BIRD_FLY : 1);
       if (o.type === 'bird' && o.lvl === 2) return {};
       if (o.type === 'bird' && o.lvl === 1) {
         return { duck: !this.fumble && rel < sp * (0.28 + this.offset) };
@@ -223,7 +275,8 @@
 
   return {
     TICK_RATE, DT, TICK_MS, DINO_X, GRAVITY, JUMP_V, SPEED_START, SPEED_MAX, COLORS, AVATARS, avatarOf, isAvatar,
-    BOT_LEVELS, BOT_NAMES, mulberry32, speedAt, scoreOf, Course, World, Bot,
-    newDino, stepDino, isDucking, onGround, collides,
+    BOT_LEVELS, BOT_NAMES, mulberry32, speedAt, scoreOf, nightAt, Course, World, Bot,
+    newDino, stepDino, isDucking, onGround, collides, obstacleX, BIRD_FLY,
+    BOOST_TICKS, BOOST_EARN_TICKS, BOOST_MULT, distOf, isBoosting, boostCharges, boostExtra, canBoost, speedOf,
   };
 });
