@@ -509,6 +509,9 @@
         }
         if (this.mode === 'local' && !this.alive()) { this.finishLocal(); break; }
       }
+      // How far this frame sits into the next tick: drawing there instead of at the last whole
+      // tick keeps motion smooth on screens that don't refresh at exactly the tick rate.
+      this.frac = Math.min(1, Math.max(0, (now - this.startAt) / C.TICK_MS - this.world.tick));
       this.sync();
     }
 
@@ -517,12 +520,12 @@
       for (const p of this.players.values()) {
         if (p.me) {
           const d = this.dino;
-          p.y = d.y; p.duck = C.isDucking(d); p.alive = d.alive;
+          p.y = predictY(d, this.frac); p.duck = C.isDucking(d); p.alive = d.alive;
           p.ahead = d.ahead; p.boostEnd = d.boostEnd;
           p.score = d.alive ? C.scoreOf(C.distOf(d, w)) : C.scoreOf(d.deathDist);
         } else if (this.bots.has(p.id)) {
           const d = this.bots.get(p.id).dino;
-          p.y = d.y; p.duck = C.isDucking(d); p.ahead = d.ahead;
+          p.y = predictY(d, this.frac); p.duck = C.isDucking(d); p.ahead = d.ahead;
           if (p.alive) p.score = C.scoreOf(C.distOf(d, w));
         } else {
           p.y += (p.ty - p.y) * 0.5;
@@ -633,14 +636,23 @@
       } else if (me && others > 0 && this.alive() === 1 && countdown < 0) {
         banner = '🏆 Last dino standing!'; sub = 'Keep running for a high score';
       }
-      const dist = this.world.dist + this.viewAhead;
+      // Where the shared world is this frame, part way into the next tick.
+      const wdist = this.world.dist + (this.over || countdown > 0 ? 0 : this.world.speed * C.DT * (this.frac || 0));
+      const dist = wdist + this.viewAhead;
       const myDino = this.dino && this.dino.alive ? this.dino : null;
       return {
         world: this.world, players: [...this.players.values()], countdown, banner, subBanner: sub, hi: this.hi,
-        dist, night: C.nightAt(dist), speed: myDino ? C.speedOf(myDino, this.world) : this.world.speed,
+        dist, wdist, night: C.nightAt(dist), speed: myDino ? C.speedOf(myDino, this.world) : this.world.speed,
         boost: this.boostInfo(), hints: controlHints(),
       };
     }
+  }
+
+  // A dino's height part way into the next tick (t: fraction of a tick).
+  function predictY(d, t) {
+    if (!d.alive || (d.y <= 0 && d.vy <= 0) || !t) return d.y;
+    const s = t * C.DT;
+    return Math.max(0, d.y + d.vy * s - 0.5 * C.GRAVITY * (d.duck ? 3 : 1) * s * s);
   }
 
   // One renderer per look, each on its own canvas (a canvas can't switch WebGL ↔ 2D).
