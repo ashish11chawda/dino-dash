@@ -131,7 +131,6 @@ input:focus, select:focus { outline: 4px solid var(--accent); outline-offset: 4p
 }
 .ava-tile .ava-img { width: 100%; max-width: 88px; aspect-ratio: 1; display: block; }
 .ava-tile .ava-name { font: .45rem/1.2 var(--pixel); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.ava-tile::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--ava); }
 .ava-tile:hover:not(:disabled) { background: var(--card); transform: translateY(-2px); }
 .ava-tile.sel {
   background: var(--card);
