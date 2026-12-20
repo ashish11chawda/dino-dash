@@ -182,21 +182,64 @@
     document.body.classList.add('assets-ready');
   }
 
-  function setGfx(mode) {
-    Gfx.mode = mode === 'classic' ? 'classic' : '3d';
+  // Resolves once a stylesheet <link> has finished loading (or failed), so it can be
+  // switched on without a flash of unstyled page.
+  function cssReady(link) {
+    if (link.sheet) return Promise.resolve();
+    return new Promise((res) => {
+      link.addEventListener('load', res, { once: true });
+      link.addEventListener('error', res, { once: true });
+    });
+  }
+  const gfxLoading = {
+    show(mode) {
+      const o = $('#gfx-loading');
+      o.querySelector('.gl-text').textContent = mode === 'classic' ? 'Loading classic…' : 'Loading 3D…';
+      o.setAttribute('aria-hidden', 'false');
+      o.classList.add('on');
+    },
+    hide() {
+      const o = $('#gfx-loading');
+      o.classList.remove('on');
+      o.setAttribute('aria-hidden', 'true');
+    },
+  };
+  let gfxSwitch = 0;
+
+  async function setGfx(mode) {
+    const next = mode === 'classic' ? 'classic' : '3d';
+    const switching = next !== document.documentElement.dataset.gfx;
+    const token = ++gfxSwitch;
+    Gfx.mode = next;
     store.set('gfx', Gfx.mode);
-    document.documentElement.dataset.gfx = Gfx.mode;
-    $('#css-3d').disabled = !Gfx.is3d;
-    $('#css-classic').disabled = Gfx.is3d;
     for (const b of document.querySelectorAll('.gfx-switch button')) b.setAttribute('aria-pressed', String(b.dataset.gfx === Gfx.mode));
-    const done = () => {
+    const on = $(Gfx.is3d ? '#css-3d' : '#css-classic');
+    const off = $(Gfx.is3d ? '#css-classic' : '#css-3d');
+    if (switching) {
+      gfxLoading.show(next);
+      // Never leave the cover up for good, whatever happens below.
+      const bail = setTimeout(() => { if (token === gfxSwitch) gfxLoading.hide(); }, 10000);
+      await cssReady(on);
+      if (token !== gfxSwitch) { clearTimeout(bail); return; }
+      on.media = 'all';
+      off.media = 'not all';
+      document.documentElement.dataset.gfx = Gfx.mode;
+      const done = () => { clearTimeout(bail); if (token === gfxSwitch) requestAnimationFrame(() => requestAnimationFrame(() => gfxLoading.hide())); };
+      if (Gfx.is3d) Gfx.load3d().then(done, done);
+      else done();
+    } else {
+      on.media = 'all';
+      off.media = 'not all';
+      document.documentElement.dataset.gfx = Gfx.mode;
+    }
+    const paint = () => {
       refreshThumbs();
       paintPreview();
       paintLogo();
       if (state.screen === 'game') layoutStage();
     };
-    done();
-    if (Gfx.is3d) Gfx.load3d().then(() => { if (Gfx.is3d) done(); });
+    paint();
+    if (Gfx.is3d) Gfx.load3d().then(() => { if (Gfx.is3d && token === gfxSwitch) paint(); });
   }
 
   // The avatar picker. In a room, an avatar another person holds is locked; one a computer

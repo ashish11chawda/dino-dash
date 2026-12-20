@@ -69,9 +69,35 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/robots.txt') {
     return reply(req, res, 200, MIME['.txt'], `User-agent: *\nAllow: /\nDisallow: /ws\n\nSitemap: ${siteUrl(req)}/sitemap.xml\n`, 'public, max-age=3600');
   }
+  // A plain summary for AI search and assistants (https://llmstxt.org).
+  if (url.pathname === '/llms.txt') {
+    const u = siteUrl(req);
+    const txt = `# Dino Dash
+
+> Free 3D multiplayer dinosaur runner game that plays in the browser on phones, tablets and PC. No download, account or ads.
+
+Play at ${u}/
+
+## What it is
+- Online rooms for 2 to 10 players: share a 4-letter code or invite link, or list the room publicly.
+- Computer opponents (easy, normal, hard) fill empty seats; vs-computer and solo runs work offline once loaded.
+- Jump cacti and low birds, duck birds at head height. The game speeds up and day turns to night.
+- Two modes: last dino standing, or race mode (first to 3,000, 5,000 or 10,000 points wins).
+- 3D graphics by default (three.js, animated dinosaurs) or a Classic flat 2D look.
+- 10 dinosaur avatars: T-Rex, Velociraptor, Triceratops, Stegosaurus, Parasaurolophus, Apatosaurus and a cartoon dino.
+- Installable as an app (PWA) on Android, iPhone and desktop.
+
+## Controls
+- Jump: Space, Up arrow or W; on phones tap the screen or JUMP.
+- Duck: Down arrow or S; on phones hold DUCK.
+`;
+    return reply(req, res, 200, MIME['.txt'], txt, 'public, max-age=3600');
+  }
   if (url.pathname === '/sitemap.xml') {
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-      `  <url><loc>${siteUrl(req)}/</loc><lastmod>${BUILD_DATE}</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>\n</urlset>\n`;
+    const u = siteUrl(req);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n` +
+      `  <url><loc>${u}/</loc><lastmod>${BUILD_DATE}</lastmod><changefreq>weekly</changefreq><priority>1.0</priority>` +
+      `<image:image><image:loc>${u}/og-image.png</image:loc></image:image></url>\n</urlset>\n`;
     return reply(req, res, 200, 'application/xml; charset=utf-8', xml, 'public, max-age=3600');
   }
 
