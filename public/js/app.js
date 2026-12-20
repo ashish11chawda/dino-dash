@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const C = window.DinoCore;
-  const R = window.DinoRender;
+  const R2 = window.DinoRender2D;
   const $ = (s) => document.querySelector(s);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
@@ -42,6 +42,52 @@
     for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
     state.screen = id;
     if (id === 'game') requestAnimationFrame(layoutStage);
+    else Fullscreen.exit();
+  }
+
+  // ---------------- fullscreen ----------------
+  // Races go fullscreen (hiding the browser's bars) when started by a tap or click, and on
+  // phones ask for landscape. If you leave fullscreen yourself, we stop asking until the
+  // next race. iPhone Safari has no fullscreen API; there, installing the app does it.
+  const Fullscreen = {
+    wanted: true,
+    supported() { const d = document.documentElement; return !!(d.requestFullscreen || d.webkitRequestFullscreen); },
+    active() { return !!(document.fullscreenElement || document.webkitFullscreenElement); },
+    enter() {
+      if (!this.wanted || this.active() || this.pending || !this.supported()) return;
+      this.pending = true;
+      setTimeout(() => { this.pending = false; }, 1000);
+      const d = document.documentElement;
+      try {
+        const p = (d.requestFullscreen || d.webkitRequestFullscreen).call(d, { navigationUI: 'hide' });
+        if (p && p.then) p.then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => { this.pending = false; });
+      } catch {}
+    },
+    exit() {
+      if (!this.active()) return;
+      try { (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch?.(() => {}); } catch {}
+    },
+    toggle() { if (this.active()) { this.wanted = false; this.exit(); } else { this.wanted = true; this.enter(); } },
+  };
+  // Corner-bracket icons: pointing out to enter fullscreen, pointing in to leave it.
+  const FS_ICON = {
+    enter: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+    exit: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>',
+  };
+  function paintFs() {
+    const b = document.querySelector('#btn-fs');
+    if (!b) return;
+    const on = Fullscreen.active();
+    b.innerHTML = on ? FS_ICON.exit : FS_ICON.enter;
+    b.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Fullscreen');
+  }
+  for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(ev, () => {
+      // Left fullscreen during a race (Esc, back gesture): respect it for this race.
+      if (!Fullscreen.active() && state.screen === 'game') Fullscreen.wanted = false;
+      paintFs();
+      if (state.screen === 'game') requestAnimationFrame(layoutStage);
+    });
   }
   let toastTimer;
   function toast(msg) {
@@ -59,12 +105,131 @@
   }
   const myName = () => ($('#name').value.trim() || 'Player').slice(0, 16);
 
+  // ---------------- graphics: 3D or classic ----------------
+  // Classic is the original 2D look (main's renderer and stylesheet). The 3D engine and its
+  // models are only downloaded when 3D is picked. Gameplay is identical in both.
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+  const classicThumbs = new Map();
+  function classicDino(color, size, bg) {
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const ctx = c.getContext('2d');
+    ctx.setTransform(size / 56, 0, 0, size / 56, 0, 0);
+    if (bg) { ctx.fillStyle = bg; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(0, 0, 56, 56, 14) : ctx.rect(0, 0, 56, 56); ctx.fill(); }
+    R2.drawDino(ctx, 11, 53, { y: 0, duck: false, alive: true }, color, 0, 1);
+    return c;
+  }
+  const Gfx = {
+    mode: store.get('gfx', '3d') === 'classic' ? 'classic' : '3d',
+    r3: null,
+    loading: null,
+    get is3d() { return this.mode === '3d'; },
+    load3d() {
+      if (!this.loading) {
+        this.loading = import('/js/render3d.js').then(() => {
+          this.r3 = window.DinoRender3D;
+          return new Promise((res) => this.r3.onReady(res));
+        }).catch((e) => { console.warn('3D graphics failed to load', e); toast('3D graphics could not load — using classic.'); setGfx('classic'); });
+      }
+      return this.loading;
+    },
+    thumb(id) {
+      if (this.is3d) return (this.r3 && this.r3.ready() && this.r3.thumb(id)) || '';
+      if (!classicThumbs.has(id)) classicThumbs.set(id, classicDino(C.avatarOf(id).color, 128).toDataURL());
+      return classicThumbs.get(id);
+    },
+  };
+
+  // ---------------- avatars ----------------
+  function avatarImg(id, cls = 'ava-img') {
+    const img = el('img', cls);
+    img.alt = '';
+    img.dataset.avatar = id;
+    img.src = Gfx.thumb(id) || BLANK;
+    img.style.setProperty('--ava', C.avatarOf(id).color);
+    return img;
+  }
+  function refreshThumbs() { for (const img of document.querySelectorAll('img[data-avatar]')) img.src = Gfx.thumb(img.dataset.avatar) || img.src; }
+
+  // The big "your dino" preview: a spinning 3D model, or the classic dino drawn large.
+  function paintPreview() {
+    const cv = $('#avatar-live');
+    if (Gfx.is3d && Gfx.r3) { Gfx.r3.setLivePreview(cv, state.avatar); return; }
+    if (Gfx.r3) Gfx.r3.setLivePreview(null);
+    if (Gfx.is3d) return; // still loading
+    const size = Math.round(cv.clientWidth * Math.min(devicePixelRatio || 1, 2)) || 288;
+    cv.width = cv.height = size;
+    const ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, size, size);
+    ctx.drawImage(classicDino(C.avatarOf(state.avatar).color, size), 0, 0);
+  }
+  function paintLogo() {
+    const logo = $('#logo-dino');
+    if (Gfx.is3d) { if (Gfx.r3) logo.src = Gfx.r3.thumb('rex'); else return; }
+    else logo.src = classicDino('#f6f0e1', 112, '#3fa34d').toDataURL();
+    document.body.classList.add('assets-ready');
+  }
+
+  function setGfx(mode) {
+    Gfx.mode = mode === 'classic' ? 'classic' : '3d';
+    store.set('gfx', Gfx.mode);
+    document.documentElement.dataset.gfx = Gfx.mode;
+    $('#css-3d').disabled = !Gfx.is3d;
+    $('#css-classic').disabled = Gfx.is3d;
+    for (const b of document.querySelectorAll('.gfx-switch button')) b.setAttribute('aria-pressed', String(b.dataset.gfx === Gfx.mode));
+    const done = () => {
+      refreshThumbs();
+      paintPreview();
+      paintLogo();
+      if (state.screen === 'game') layoutStage();
+    };
+    done();
+    if (Gfx.is3d) Gfx.load3d().then(() => { if (Gfx.is3d) done(); });
+  }
+
+  // The avatar picker. In a room, an avatar another person holds is locked; one a computer
+  // player holds can still be taken (that computer player moves to a free one).
+  function renderPicker(box, room) {
+    box.innerHTML = '';
+    const holders = new Map(room ? room.members.map((m) => [m.avatar, m]) : []);
+    const meM = room && room.members.find((m) => m.id === Net.id);
+    const mine = meM ? meM.avatar : state.avatar;
+    const locked = room && room.phase !== 'lobby';
+    for (const a of C.AVATARS) {
+      const h = holders.get(a.id);
+      const other = h && h.id !== Net.id ? h : null;
+      const byPerson = other && !other.bot;
+      const b = el('button', 'ava-tile');
+      b.type = 'button';
+      b.style.setProperty('--ava', a.color);
+      b.classList.toggle('sel', a.id === mine);
+      b.classList.toggle('taken', !!byPerson);
+      b.disabled = !!byPerson || (locked && a.id !== mine);
+      b.setAttribute('aria-pressed', String(a.id === mine));
+      b.title = byPerson ? `${other.name} picked ${a.name}` : other ? `${a.name} (a computer player has it — pick it and they move)` : a.name;
+      b.append(avatarImg(a.id), el('span', 'ava-name', a.name));
+      if (other) b.append(el('span', 'ava-owner', byPerson ? other.name : 'CPU'));
+      b.onclick = () => chooseAvatar(a.id);
+      box.append(b);
+    }
+  }
+  function chooseAvatar(id) {
+    if (!C.isAvatar(id)) return;
+    state.avatar = id;
+    store.set('avatar', id);
+    Net.send({ t: 'avatar', avatar: id });
+    paintPreview();
+    $('#avatar-live-name').textContent = C.avatarOf(id).name;
+    renderPicker($('#avatar-grid'), null);
+  }
+
   const state = {
     screen: 'home',
     room: null,
     roomCode: null,
     session: null,
     pendingJoin: (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 4) || null,
+    avatar: C.isAvatar(store.get('avatar', '')) ? store.get('avatar', '') : C.AVATARS[0].id,
   };
 
   // ---------------- networking ----------------
@@ -112,7 +277,7 @@
       Net.offset = m.now - Date.now();
       Net.bestRtt = Infinity;
       setStatus('on');
-      Net.send({ t: 'hello', name: myName() });
+      Net.send({ t: 'hello', name: myName(), avatar: state.avatar });
       // Quick burst of pings to settle the clock, then a slow trickle.
       for (let i = 0; i < 6; i++) setTimeout(() => Net.ping(), 150 * i);
       clearInterval(Net.pingTimer);
@@ -132,6 +297,10 @@
       const first = !state.room || state.room.code !== m.code;
       state.room = m;
       state.roomCode = m.code;
+      const meM = m.members.find((x) => x.id === Net.id);
+      if (first && meM && meM.avatar !== state.avatar) {
+        toast(`${C.avatarOf(state.avatar).name} is taken here, so you're ${C.avatarOf(meM.avatar).name}. Pick another below.`);
+      }
       history.replaceState(null, '', '/?room=' + m.code);
       renderLobby();
       if (first || state.screen === 'home') show('lobby');
@@ -191,7 +360,7 @@
 
   function saveName() {
     store.set('name', myName());
-    Net.send({ t: 'hello', name: myName() });
+    Net.send({ t: 'hello', name: myName(), avatar: state.avatar });
   }
 
   // ---------------- lobby ----------------
@@ -205,8 +374,7 @@
     ul.innerHTML = '';
     for (const m of r.members) {
       const li = el('li');
-      const dot = el('span', 'dot'); dot.style.background = m.color;
-      li.append(dot, el('span', 'nm', m.name));
+      li.append(avatarImg(m.avatar, 'ava-mini'), el('span', 'nm', m.name));
       if (m.wins) li.append(el('span', 'badge', `🏆 ${m.wins}`));
       if (m.id === r.hostId) li.append(el('span', 'badge host', 'host'));
       if (m.id === Net.id) li.append(el('span', 'badge you', 'you'));
@@ -221,11 +389,15 @@
     const empty = r.settings.maxPlayers - r.members.length;
     for (let i = 0; i < empty; i++) {
       const li = el('li', 'empty');
-      li.append(el('span', 'dot'), el('span', 'nm', r.settings.fillBots ? 'Open seat — a computer player takes it at the start' : 'Open seat'));
+      li.append(el('span', 'ava-mini empty-slot'), el('span', 'nm', r.settings.fillBots ? 'Open seat — a computer player takes it at the start' : 'Open seat'));
       ul.append(li);
     }
     const humans = r.members.filter((m) => !m.bot).length;
     $('#l-count').textContent = `${r.members.length}/${r.settings.maxPlayers}`;
+    renderPicker($('#l-picker'), r);
+    $('#l-picker-note').textContent = r.phase === 'lobby'
+      ? 'One player per dino. Taken dinos show who has them; a computer player swaps if you take theirs.'
+      : 'You can change dinos when this race ends.';
 
     $('#host-controls').hidden = !isHost;
     $('#guest-note').hidden = isHost;
@@ -255,8 +427,8 @@
       this.meId = o.spectate ? null : o.meId;
       this.players = new Map();
       o.entrants.forEach((e, i) => this.players.set(e.id, {
-        id: e.id, name: e.name, color: e.color, bot: e.bot, slot: i,
-        y: 0, ty: 0, duck: false, alive: true, score: 0, deathTick: 0, me: e.id === this.meId,
+        id: e.id, name: e.name, avatar: e.avatar, color: e.color || C.avatarOf(e.avatar).color, bot: e.bot, slot: i,
+        y: 0, ty: 0, duck: false, alive: true, score: 0, deathTick: 0, deathDist: null, me: e.id === this.meId,
       }));
       if (!this.players.has(this.meId)) this.meId = null;
       this.dino = this.meId ? C.newDino() : null;
@@ -337,6 +509,7 @@
       const s = C.scoreOf(d.deathDist);
       if (s > this.hi) { this.hi = s; store.set('hi', s); this.newHi = true; }
       this.players.get(this.meId).deathTick = d.deathTick;
+      this.players.get(this.meId).deathDist = d.deathDist;
       if (this.mode === 'net') Net.send({ t: 'dead', tick: d.deathTick, dist: d.deathDist });
     }
 
@@ -345,6 +518,7 @@
       if (!p || !p.alive) return;
       p.alive = false;
       p.deathTick = tick;
+      p.deathDist = dist;
       p.score = C.scoreOf(dist);
     }
 
@@ -353,7 +527,7 @@
         const p = this.players.get(id);
         if (!p || p.me) continue;
         p.ty = y; p.duck = !!duck;
-        if (!alive && p.alive) { p.alive = false; p.deathTick = this.world.tick; }
+        if (!alive && p.alive) { p.alive = false; p.deathTick = this.world.tick; p.deathDist = this.world.dist; }
       }
     }
     onDied(m) { if (m.id !== this.meId) this.markDead(m.id, this.world.tick, m.dist); }
@@ -361,7 +535,7 @@
     finishLocal() {
       const ranking = [...this.players.values()]
         .sort((a, b) => b.score - a.score)
-        .map((p) => ({ id: p.id, name: p.name, color: p.color, bot: p.bot, score: p.score }));
+        .map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, color: p.color, bot: p.bot, score: p.score }));
       this.finish(ranking);
     }
 
@@ -389,7 +563,12 @@
     }
   }
 
-  let renderer;
+  // One renderer per look, each on its own canvas (a canvas can't switch WebGL ↔ 2D).
+  let renderer2d = null, renderer3d = null;
+  function activeRenderer() {
+    if (Gfx.is3d && Gfx.r3 && Gfx.r3.ready()) return renderer3d || (renderer3d = new Gfx.r3.Renderer($('#canvas'), $('#hud')));
+    return renderer2d || (renderer2d = new R2.Renderer($('#canvas2d')));
+  }
   function startSession(opts) {
     Sound.init();
     state.session = new Session(opts);
@@ -409,8 +588,7 @@
     const medals = ['🥇', '🥈', '🥉'];
     s.ranking.forEach((r, i) => {
       const li = el('li', r.id === s.meId ? 'me' : '');
-      const dot = el('span', 'dot'); dot.style.background = r.color;
-      li.append(el('span', 'pos', medals[i] || String(i + 1)), dot, el('span', 'nm', r.name + (r.left ? ' (left)' : '')), el('span', 'sc', String(r.score)));
+      li.append(el('span', 'pos', medals[i] || String(i + 1)), avatarImg(r.avatar, 'ava-mini'), el('span', 'nm', r.name + (r.left ? ' (left)' : '')), el('span', 'sc', String(r.score)));
       list.append(li);
     });
     const myPos = s.ranking.findIndex((r) => r.id === s.meId);
@@ -425,21 +603,33 @@
   }
 
   // ---------------- game loop + input ----------------
+  let lastRenderer = null;
   function frame() {
     requestAnimationFrame(frame);
     if (state.screen !== 'game' || !state.session) return;
     state.session.update();
-    renderer.draw(state.session.view());
+    const r = activeRenderer();
+    if (r !== lastRenderer) { lastRenderer = r; layoutStage(); }
+    r.draw(state.session.view());
   }
 
   function layoutStage() {
-    const stage = $('#stage'), canvas = $('#canvas');
+    const stage = $('#stage');
     const W = stage.clientWidth, H = stage.clientHeight;
-    // Keep at least ~520 logical units of track visible, even in portrait.
-    const h = Math.min(H, (W * R.VIEW_H) / (W < 600 ? 460 : 520));
-    canvas.style.width = W + 'px';
-    canvas.style.height = Math.floor(h) + 'px';
-    renderer.resize();
+    const r = activeRenderer();
+    const three = r === renderer3d;
+    $('#canvas').hidden = $('#hud').hidden = !three;
+    $('#canvas2d').hidden = three;
+    if (three) {
+      // Fill the whole stage; the 3D camera adapts to its shape.
+      for (const c of [$('#canvas'), $('#hud')]) { c.style.width = W + 'px'; c.style.height = H + 'px'; }
+    } else {
+      // Classic fills the stage too; the renderer adds sky and ground to fit the shape.
+      const c = $('#canvas2d');
+      c.style.width = W + 'px';
+      c.style.height = H + 'px';
+    }
+    r.resize();
   }
 
   function press() { if (state.session) { Sound.init(); state.session.input.jump = true; } }
@@ -450,7 +640,7 @@
       if (state.screen !== 'game') return;
       if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
         e.preventDefault();
-        if (!e.repeat) press();
+        if (!e.repeat) { press(); Fullscreen.enter(); } // retry if the start didn't get fullscreen
       } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
         e.preventDefault(); duck(true);
       } else if (e.code === 'Enter' && !$('#results').hidden) {
@@ -461,6 +651,7 @@
       if (e.code === 'ArrowDown' || e.code === 'KeyS') duck(false);
     });
     $('#stage').addEventListener('pointerdown', (e) => {
+      if (!e.target.closest('button')) Fullscreen.enter(); // e.g. a guest whose race the host started
       if (e.target.closest('button') || !$('#results').hidden) return;
       e.preventDefault(); press();
     });
@@ -486,20 +677,14 @@
     if (document.visibilityState === 'visible' && state.session && !state.session.over) keepAwake(true);
   });
 
-  // ---------------- logo ----------------
-  function drawLogo() {
-    const c = $('#logo-dino'), ctx = c.getContext('2d');
-    ctx.setTransform(2, 0, 0, 2, 0, 0);
-    ctx.fillStyle = '#3fa34d';
-    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(0, 0, 56, 56, 14) : ctx.rect(0, 0, 56, 56); ctx.fill();
-    R.drawDino(ctx, 11, 53, { y: 0, duck: false, alive: true }, '#f6f0e1', 0, 1);
-  }
 
   // ---------------- wiring ----------------
   function init() {
     document.body.classList.toggle('touch', matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
-    renderer = new R.Renderer($('#canvas'));
-    drawLogo();
+    renderPicker($('#avatar-grid'), null);
+    $('#avatar-live-name').textContent = C.avatarOf(state.avatar).name;
+    for (const b of document.querySelectorAll('.gfx-switch button')) b.onclick = () => setGfx(b.dataset.gfx);
+    setGfx(Gfx.mode);
 
     $('#name').value = store.get('name', '');
     $('#name').addEventListener('change', saveName);
@@ -523,14 +708,16 @@
     const solo = (bots) => {
       store.set('name', myName());
       store.set('level', $('#s-level').value);
-      const entrants = [{ id: 'me', name: myName(), color: C.COLORS[0], bot: false }];
+      const entrants = [{ id: 'me', name: myName(), avatar: state.avatar, bot: false }];
       const names = [...C.BOT_NAMES].sort(() => Math.random() - 0.5);
-      for (let i = 0; i < bots; i++) entrants.push({ id: 'b' + i, name: '🤖 ' + names[i], color: C.COLORS[i + 1], bot: true });
+      // Computer players take the other avatars, so nobody shares one.
+      const free = C.AVATARS.filter((a) => a.id !== state.avatar).sort(() => Math.random() - 0.5);
+      for (let i = 0; i < bots; i++) entrants.push({ id: 'b' + i, name: '🤖 ' + names[i], avatar: free[i].id, bot: true });
       startSession({ mode: 'local', seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value });
       state.lastSolo = bots;
     };
-    $('#btn-solo').onclick = () => solo(+$('#s-bots').value);
-    $('#btn-practice').onclick = () => solo(0);
+    $('#btn-solo').onclick = () => { Fullscreen.wanted = true; Fullscreen.enter(); solo(+$('#s-bots').value); };
+    $('#btn-practice').onclick = () => { Fullscreen.wanted = true; Fullscreen.enter(); solo(0); };
 
     $('#btn-leave').onclick = () => Net.send({ t: 'leave' });
     $('#btn-copy').onclick = async () => {
@@ -549,9 +736,11 @@
     $('#h-public').onchange = (e) => Net.send({ t: 'settings', isPublic: e.target.checked });
     $('#btn-addbot').onclick = () => Net.send({ t: 'addBot' });
     $('#btn-rmbot').onclick = () => Net.send({ t: 'removeBot' });
-    $('#btn-start').onclick = () => { Sound.init(); Net.send({ t: 'start' }); };
+    $('#btn-start').onclick = () => { Sound.init(); Fullscreen.wanted = true; Fullscreen.enter(); Net.send({ t: 'start' }); };
 
     $('#btn-again').onclick = () => {
+      Fullscreen.wanted = true;
+      Fullscreen.enter();
       const s = state.session;
       if (s && s.mode === 'net') { Net.send({ t: 'start' }); return; }
       $('#results').hidden = true;
@@ -570,6 +759,9 @@
       endSession();
       if (net) Net.send({ t: 'leave' }); else show('home');
     };
+    $('#btn-fs').hidden = !Fullscreen.supported();
+    $('#btn-fs').onclick = () => Fullscreen.toggle();
+    paintFs();
     const muteBtn = $('#btn-mute');
     const paintMute = () => { muteBtn.textContent = Sound.muted ? '🔇' : '🔊'; };
     paintMute();

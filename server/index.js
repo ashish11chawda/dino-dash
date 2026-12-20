@@ -18,7 +18,9 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
+  '.glb': 'model/gltf-binary', '.woff2': 'font/woff2', '.md': 'text/plain; charset=utf-8',
 };
+const LONG_CACHE = new Set(['.png', '.glb', '.woff2']);
 
 // The public address goes into the canonical link, social tags, sitemap and robots.txt.
 // Render sets RENDER_EXTERNAL_URL; SITE_URL overrides it (e.g. for a custom domain).
@@ -79,7 +81,7 @@ const server = http.createServer((req, res) => {
     if (err) return reply(req, res, 404, MIME['.html'], NOT_FOUND, 'no-cache');
     const ext = path.extname(file);
     if (p === '/index.html') return reply(req, res, 200, MIME['.html'], fillTemplate(data.toString('utf8'), req), 'no-cache');
-    reply(req, res, 200, MIME[ext] || 'application/octet-stream', data, ext === '.png' ? 'public, max-age=604800' : 'no-cache');
+    reply(req, res, 200, MIME[ext] || 'application/octet-stream', data, LONG_CACHE.has(ext) ? 'public, max-age=604800' : 'no-cache');
   });
 });
 
@@ -105,16 +107,38 @@ function send(ws, msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m
 function members(room) { return [...room.members.values()]; }
 function humans(room) { return members(room).filter((m) => !m.bot); }
 
-function pickColor(room) {
-  const used = new Set(members(room).map((m) => m.color));
-  return C.COLORS.find((c) => !used.has(c)) || C.COLORS[room.members.size % C.COLORS.length];
+// ---------------- avatars ----------------
+// Every member of a room holds a different avatar. There are as many avatars as seats,
+// so a free one always exists. People outrank computer players: a person can take a
+// computer player's avatar, and that computer player moves to another free one.
+function freeAvatar(room, preferred) {
+  const used = new Set(members(room).map((m) => m.avatar));
+  if (preferred && C.isAvatar(preferred) && !used.has(preferred)) return preferred;
+  const free = C.AVATARS.find((a) => !used.has(a.id));
+  return free ? free.id : C.AVATARS[0].id;
+}
+
+function setAvatar(m, id) {
+  m.avatar = id;
+  m.color = C.avatarOf(id).color;
+}
+
+// Give `m` the avatar `id` if no other person holds it. Returns false if a person does.
+function claimAvatar(room, m, id) {
+  if (!C.isAvatar(id)) return false;
+  const holder = members(room).find((o) => o !== m && o.avatar === id);
+  if (holder && !holder.bot) return false;
+  const old = m.avatar;
+  setAvatar(m, id);
+  if (holder) setAvatar(holder, old && old !== id ? old : freeAvatar(room));
+  return true;
 }
 
 function roomView(room) {
   return {
     t: 'room', code: room.code, name: room.name, hostId: room.hostId, phase: room.phase,
     settings: { maxPlayers: room.maxPlayers, isPublic: room.isPublic, botLevel: room.botLevel, fillBots: room.fillBots },
-    members: members(room).map((m) => ({ id: m.id, name: m.name, color: m.color, bot: !!m.bot, wins: room.wins.get(m.id) || 0 })),
+    members: members(room).map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, color: m.color, bot: !!m.bot, wins: room.wins.get(m.id) || 0 })),
   };
 }
 
@@ -136,7 +160,9 @@ function addBot(room) {
   const used = new Set(members(room).map((m) => m.name));
   const name = C.BOT_NAMES.find((n) => !used.has('🤖 ' + n)) || 'Bot';
   const id = 'b' + nextId++;
-  room.members.set(id, { id, name: '🤖 ' + name, color: pickColor(room), bot: true });
+  const bot = { id, name: '🤖 ' + name, bot: true };
+  setAvatar(bot, freeAvatar(room));
+  room.members.set(id, bot);
   return true;
 }
 
@@ -172,9 +198,10 @@ function startGame(room) {
   const seed = (Math.random() * 2 ** 32) >>> 0;
   const startAt = Date.now() + COUNTDOWN_MS;
   const world = new C.World(seed);
-  const game = { seed, startAt, world, humans: new Map(), bots: new Map(), timer: null, over: false };
+  const game = { seed, startAt, world, humans: new Map(), bots: new Map(), entrants: new Map(), timer: null, over: false };
   let i = 0;
   for (const m of room.members.values()) {
+    game.entrants.set(m.id, { name: m.name, avatar: m.avatar, color: m.color });
     if (m.bot) game.bots.set(m.id, { dino: C.newDino(), ai: new C.Bot(room.botLevel, seed + 977 * ++i) });
     else game.humans.set(m.id, { alive: true, y: 0, duck: 0, dist: 0, tick: 0 });
   }
@@ -190,7 +217,7 @@ function startMsg(room) {
   return {
     t: 'start', seed: g.seed, startAt: g.startAt, botLevel: room.botLevel,
     entrants: members(room).filter((m) => g.humans.has(m.id) || g.bots.has(m.id))
-      .map((m) => ({ id: m.id, name: m.name, color: m.color, bot: !!m.bot })),
+      .map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, color: m.color, bot: !!m.bot })),
   };
 }
 
@@ -245,7 +272,8 @@ function checkEnd(room) {
   ranking.sort((a, b) => b.dist - a.dist);
   const out = ranking.map((r) => {
     const m = byId.get(r.id);
-    return { id: r.id, name: m ? m.name : 'left', color: m ? m.color : '#999', bot: r.id[0] === 'b', score: C.scoreOf(r.dist), left: !m };
+    const e = g.entrants.get(r.id);
+    return { id: r.id, name: m ? m.name : e.name, avatar: e.avatar, color: e.color, bot: r.id[0] === 'b', score: C.scoreOf(r.dist), left: !m };
   });
   const winner = out.find((r) => !r.left);
   if (winner) room.wins.set(winner.id, (room.wins.get(winner.id) || 0) + 1);
@@ -265,7 +293,7 @@ function stopGame(room) {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
 
 wss.on('connection', (ws) => {
-  const client = { id: 'p' + nextId++, ws, name: 'Player', room: null, alive: true };
+  const client = { id: 'p' + nextId++, ws, name: 'Player', avatar: null, room: null, alive: true };
   clients.set(client.id, client);
   send(ws, { t: 'welcome', id: client.id, now: Date.now() });
 
@@ -284,7 +312,23 @@ function handle(client, m) {
   const isHost = room && room.hostId === client.id;
   switch (m.t) {
     case 'ping': return send(client.ws, { t: 'pong', c: m.c, s: Date.now() });
-    case 'hello': client.name = clean(m.name, 16) || 'Player'; return;
+    case 'hello':
+      client.name = clean(m.name, 16) || 'Player';
+      if (C.isAvatar(m.avatar)) client.avatar = m.avatar;
+      return;
+    case 'avatar': {
+      if (!C.isAvatar(m.avatar)) return;
+      client.avatar = m.avatar; // remembered as the preference for the next room
+      if (!room) return;
+      const me = room.members.get(client.id);
+      if (me.avatar === m.avatar) return pushRoom(room);
+      if (room.phase !== 'lobby') return send(client.ws, { t: 'error', msg: 'You can change dinos between races.' });
+      if (!claimAvatar(room, me, m.avatar)) {
+        const holder = members(room).find((o) => o.avatar === m.avatar);
+        send(client.ws, { t: 'error', msg: `${holder ? holder.name : 'Someone'} already picked ${C.avatarOf(m.avatar).name}.` });
+      }
+      return pushRoom(room);
+    }
     case 'rooms': return send(client.ws, { t: 'rooms', rooms: publicRooms() });
 
     case 'create': {
@@ -356,7 +400,10 @@ function handle(client, m) {
 
 function joinRoom(client, r) {
   client.room = r;
-  r.members.set(client.id, { id: client.id, name: client.name, color: pickColor(r), bot: false, ws: client.ws });
+  const me = { id: client.id, name: client.name, bot: false, ws: client.ws };
+  r.members.set(client.id, me);
+  // Take the preferred avatar if no person has it (a computer player holding it moves over).
+  if (!client.avatar || !claimAvatar(r, me, client.avatar)) setAvatar(me, freeAvatar(r));
   pushRoom(r);
   // Joining mid-race: watch it, play the next one.
   if (r.game) send(client.ws, { ...startMsg(r), spectate: true });

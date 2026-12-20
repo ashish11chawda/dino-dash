@@ -24,7 +24,24 @@
   const BIRD_MIN_DIST = 7000;
   const NIGHT_EVERY = 25000;
 
-  const COLORS = ['#3fa34d', '#e4572e', '#2e86de', '#f4b400', '#9b59b6', '#16a5a5', '#e84393', '#7f8c8d', '#ff7f11', '#5c6bc0'];
+  // Ten avatars, one per seat (rooms hold up to 10), so no two players in a room ever share one.
+  // `model` is a CC0 Quaternius dinosaur in /models; `color` tints it and marks the player in the UI.
+  const AVATARS = [
+    { id: 'rex', name: 'Rex', model: 'trex', color: '#3fa34d' },
+    { id: 'ember', name: 'Ember', model: 'raptor', color: '#e4572e' },
+    { id: 'tank', name: 'Tank', model: 'triceratops', color: '#2e86de' },
+    { id: 'spike', name: 'Spike', model: 'stegosaurus', color: '#f4b400' },
+    { id: 'honk', name: 'Honk', model: 'parasaurolophus', color: '#9b59b6' },
+    { id: 'neck', name: 'Longneck', model: 'apatosaurus', color: '#16a5a5' },
+    { id: 'bubbles', name: 'Bubbles', model: 'dino', color: '#e84393' },
+    { id: 'ash', name: 'Ash', model: 'trex', color: '#7f8c8d' },
+    { id: 'blaze', name: 'Blaze', model: 'raptor', color: '#ff7f11' },
+    { id: 'frost', name: 'Frost', model: 'triceratops', color: '#5c6bc0' },
+  ];
+  const AVATAR_BY_ID = Object.fromEntries(AVATARS.map((a) => [a.id, a]));
+  const avatarOf = (id) => AVATAR_BY_ID[id] || AVATARS[0];
+  const isAvatar = (id) => Object.prototype.hasOwnProperty.call(AVATAR_BY_ID, id);
+  const COLORS = AVATARS.map((a) => a.color);
 
   // Hitboxes relative to the dino's feet (x from DINO_X, y up from ground).
   const STAND_BOXES = [{ x: 10, y: 0, w: 22, h: 32 }, { x: 22, y: 30, w: 20, h: 15 }];
@@ -161,7 +178,7 @@
     normal: { err: 0.038, miss: 0.016 },
     hard: { err: 0.014, miss: 0.004 },
   };
-  const BOT_NAMES = ['Rex', 'Spike', 'Dot', 'Pebble', 'Comet', 'Fern', 'Bolt', 'Mossy', 'Twig', 'Zippy', 'Cinder', 'Nova'];
+  const BOT_NAMES = ['Pip', 'Sprout', 'Dot', 'Pebble', 'Comet', 'Fern', 'Bolt', 'Mossy', 'Twig', 'Zippy', 'Cinder', 'Nova'];
 
   class Bot {
     constructor(level, seed) {
@@ -205,7 +222,7 @@
   }
 
   return {
-    TICK_RATE, DT, TICK_MS, DINO_X, GRAVITY, JUMP_V, SPEED_START, SPEED_MAX, COLORS,
+    TICK_RATE, DT, TICK_MS, DINO_X, GRAVITY, JUMP_V, SPEED_START, SPEED_MAX, COLORS, AVATARS, avatarOf, isAvatar,
     BOT_LEVELS, BOT_NAMES, mulberry32, speedAt, scoreOf, Course, World, Bot,
     newDino, stepDino, isDucking, onGround, collides,
   };
