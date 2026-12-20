@@ -59,12 +59,60 @@
   }
   const myName = () => ($('#name').value.trim() || 'Player').slice(0, 16);
 
+  // ---------------- avatars ----------------
+  function avatarImg(id, cls = 'ava-img') {
+    const img = el('img', cls);
+    img.alt = '';
+    img.dataset.avatar = id;
+    img.src = R.thumb(id) || 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+    img.style.setProperty('--ava', C.avatarOf(id).color);
+    return img;
+  }
+  function refreshThumbs() { for (const img of document.querySelectorAll('img[data-avatar]')) img.src = R.thumb(img.dataset.avatar) || img.src; }
+
+  // The avatar picker. In a room, an avatar another person holds is locked; one a computer
+  // player holds can still be taken (that computer player moves to a free one).
+  function renderPicker(box, room) {
+    box.innerHTML = '';
+    const holders = new Map(room ? room.members.map((m) => [m.avatar, m]) : []);
+    const meM = room && room.members.find((m) => m.id === Net.id);
+    const mine = meM ? meM.avatar : state.avatar;
+    const locked = room && room.phase !== 'lobby';
+    for (const a of C.AVATARS) {
+      const h = holders.get(a.id);
+      const other = h && h.id !== Net.id ? h : null;
+      const byPerson = other && !other.bot;
+      const b = el('button', 'ava-tile');
+      b.type = 'button';
+      b.style.setProperty('--ava', a.color);
+      b.classList.toggle('sel', a.id === mine);
+      b.classList.toggle('taken', !!byPerson);
+      b.disabled = !!byPerson || (locked && a.id !== mine);
+      b.setAttribute('aria-pressed', String(a.id === mine));
+      b.title = byPerson ? `${other.name} picked ${a.name}` : other ? `${a.name} (a computer player has it — pick it and they move)` : a.name;
+      b.append(avatarImg(a.id), el('span', 'ava-name', a.name));
+      if (other) b.append(el('span', 'ava-owner', byPerson ? other.name : 'CPU'));
+      b.onclick = () => chooseAvatar(a.id);
+      box.append(b);
+    }
+  }
+  function chooseAvatar(id) {
+    if (!C.isAvatar(id)) return;
+    state.avatar = id;
+    store.set('avatar', id);
+    Net.send({ t: 'avatar', avatar: id });
+    R.setLivePreview($('#avatar-live'), id);
+    $('#avatar-live-name').textContent = C.avatarOf(id).name;
+    renderPicker($('#avatar-grid'), null);
+  }
+
   const state = {
     screen: 'home',
     room: null,
     roomCode: null,
     session: null,
     pendingJoin: (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 4) || null,
+    avatar: C.isAvatar(store.get('avatar', '')) ? store.get('avatar', '') : C.AVATARS[0].id,
   };
 
   // ---------------- networking ----------------
@@ -112,7 +160,7 @@
       Net.offset = m.now - Date.now();
       Net.bestRtt = Infinity;
       setStatus('on');
-      Net.send({ t: 'hello', name: myName() });
+      Net.send({ t: 'hello', name: myName(), avatar: state.avatar });
       // Quick burst of pings to settle the clock, then a slow trickle.
       for (let i = 0; i < 6; i++) setTimeout(() => Net.ping(), 150 * i);
       clearInterval(Net.pingTimer);
@@ -132,6 +180,10 @@
       const first = !state.room || state.room.code !== m.code;
       state.room = m;
       state.roomCode = m.code;
+      const meM = m.members.find((x) => x.id === Net.id);
+      if (first && meM && meM.avatar !== state.avatar) {
+        toast(`${C.avatarOf(state.avatar).name} is taken here, so you're ${C.avatarOf(meM.avatar).name}. Pick another below.`);
+      }
       history.replaceState(null, '', '/?room=' + m.code);
       renderLobby();
       if (first || state.screen === 'home') show('lobby');
@@ -191,7 +243,7 @@
 
   function saveName() {
     store.set('name', myName());
-    Net.send({ t: 'hello', name: myName() });
+    Net.send({ t: 'hello', name: myName(), avatar: state.avatar });
   }
 
   // ---------------- lobby ----------------
@@ -205,8 +257,7 @@
     ul.innerHTML = '';
     for (const m of r.members) {
       const li = el('li');
-      const dot = el('span', 'dot'); dot.style.background = m.color;
-      li.append(dot, el('span', 'nm', m.name));
+      li.append(avatarImg(m.avatar, 'ava-mini'), el('span', 'nm', m.name));
       if (m.wins) li.append(el('span', 'badge', `🏆 ${m.wins}`));
       if (m.id === r.hostId) li.append(el('span', 'badge host', 'host'));
       if (m.id === Net.id) li.append(el('span', 'badge you', 'you'));
@@ -221,11 +272,15 @@
     const empty = r.settings.maxPlayers - r.members.length;
     for (let i = 0; i < empty; i++) {
       const li = el('li', 'empty');
-      li.append(el('span', 'dot'), el('span', 'nm', r.settings.fillBots ? 'Open seat — a computer player takes it at the start' : 'Open seat'));
+      li.append(el('span', 'ava-mini empty-slot'), el('span', 'nm', r.settings.fillBots ? 'Open seat — a computer player takes it at the start' : 'Open seat'));
       ul.append(li);
     }
     const humans = r.members.filter((m) => !m.bot).length;
     $('#l-count').textContent = `${r.members.length}/${r.settings.maxPlayers}`;
+    renderPicker($('#l-picker'), r);
+    $('#l-picker-note').textContent = r.phase === 'lobby'
+      ? 'One player per dino. Taken dinos show who has them; a computer player swaps if you take theirs.'
+      : 'You can change dinos when this race ends.';
 
     $('#host-controls').hidden = !isHost;
     $('#guest-note').hidden = isHost;
@@ -255,8 +310,8 @@
       this.meId = o.spectate ? null : o.meId;
       this.players = new Map();
       o.entrants.forEach((e, i) => this.players.set(e.id, {
-        id: e.id, name: e.name, color: e.color, bot: e.bot, slot: i,
-        y: 0, ty: 0, duck: false, alive: true, score: 0, deathTick: 0, me: e.id === this.meId,
+        id: e.id, name: e.name, avatar: e.avatar, color: e.color || C.avatarOf(e.avatar).color, bot: e.bot, slot: i,
+        y: 0, ty: 0, duck: false, alive: true, score: 0, deathTick: 0, deathDist: null, me: e.id === this.meId,
       }));
       if (!this.players.has(this.meId)) this.meId = null;
       this.dino = this.meId ? C.newDino() : null;
@@ -337,6 +392,7 @@
       const s = C.scoreOf(d.deathDist);
       if (s > this.hi) { this.hi = s; store.set('hi', s); this.newHi = true; }
       this.players.get(this.meId).deathTick = d.deathTick;
+      this.players.get(this.meId).deathDist = d.deathDist;
       if (this.mode === 'net') Net.send({ t: 'dead', tick: d.deathTick, dist: d.deathDist });
     }
 
@@ -345,6 +401,7 @@
       if (!p || !p.alive) return;
       p.alive = false;
       p.deathTick = tick;
+      p.deathDist = dist;
       p.score = C.scoreOf(dist);
     }
 
@@ -353,7 +410,7 @@
         const p = this.players.get(id);
         if (!p || p.me) continue;
         p.ty = y; p.duck = !!duck;
-        if (!alive && p.alive) { p.alive = false; p.deathTick = this.world.tick; }
+        if (!alive && p.alive) { p.alive = false; p.deathTick = this.world.tick; p.deathDist = this.world.dist; }
       }
     }
     onDied(m) { if (m.id !== this.meId) this.markDead(m.id, this.world.tick, m.dist); }
@@ -361,7 +418,7 @@
     finishLocal() {
       const ranking = [...this.players.values()]
         .sort((a, b) => b.score - a.score)
-        .map((p) => ({ id: p.id, name: p.name, color: p.color, bot: p.bot, score: p.score }));
+        .map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, color: p.color, bot: p.bot, score: p.score }));
       this.finish(ranking);
     }
 
@@ -409,8 +466,7 @@
     const medals = ['🥇', '🥈', '🥉'];
     s.ranking.forEach((r, i) => {
       const li = el('li', r.id === s.meId ? 'me' : '');
-      const dot = el('span', 'dot'); dot.style.background = r.color;
-      li.append(el('span', 'pos', medals[i] || String(i + 1)), dot, el('span', 'nm', r.name + (r.left ? ' (left)' : '')), el('span', 'sc', String(r.score)));
+      li.append(el('span', 'pos', medals[i] || String(i + 1)), avatarImg(r.avatar, 'ava-mini'), el('span', 'nm', r.name + (r.left ? ' (left)' : '')), el('span', 'sc', String(r.score)));
       list.append(li);
     });
     const myPos = s.ranking.findIndex((r) => r.id === s.meId);
@@ -436,9 +492,8 @@
     const stage = $('#stage'), canvas = $('#canvas');
     const W = stage.clientWidth, H = stage.clientHeight;
     // Keep at least ~520 logical units of track visible, even in portrait.
-    const h = Math.min(H, (W * R.VIEW_H) / (W < 600 ? 460 : 520));
-    canvas.style.width = W + 'px';
-    canvas.style.height = Math.floor(h) + 'px';
+    const h = Math.min(H, (W * 260) / (W < 600 ? 460 : 520));
+    for (const c of [canvas, $('#hud')]) { c.style.width = W + 'px'; c.style.height = Math.floor(h) + 'px'; }
     renderer.resize();
   }
 
@@ -486,20 +541,19 @@
     if (document.visibilityState === 'visible' && state.session && !state.session.over) keepAwake(true);
   });
 
-  // ---------------- logo ----------------
-  function drawLogo() {
-    const c = $('#logo-dino'), ctx = c.getContext('2d');
-    ctx.setTransform(2, 0, 0, 2, 0, 0);
-    ctx.fillStyle = '#3fa34d';
-    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(0, 0, 56, 56, 14) : ctx.rect(0, 0, 56, 56); ctx.fill();
-    R.drawDino(ctx, 11, 53, { y: 0, duck: false, alive: true }, '#f6f0e1', 0, 1);
-  }
 
   // ---------------- wiring ----------------
   function init() {
     document.body.classList.toggle('touch', matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
-    renderer = new R.Renderer($('#canvas'));
-    drawLogo();
+    renderer = new R.Renderer($('#canvas'), $('#hud'));
+    renderPicker($('#avatar-grid'), null);
+    R.setLivePreview($('#avatar-live'), state.avatar);
+    $('#avatar-live-name').textContent = C.avatarOf(state.avatar).name;
+    R.onReady(() => {
+      refreshThumbs();
+      $('#logo-dino').src = R.thumb('rex');
+      document.body.classList.add('assets-ready');
+    });
 
     $('#name').value = store.get('name', '');
     $('#name').addEventListener('change', saveName);
@@ -523,9 +577,11 @@
     const solo = (bots) => {
       store.set('name', myName());
       store.set('level', $('#s-level').value);
-      const entrants = [{ id: 'me', name: myName(), color: C.COLORS[0], bot: false }];
+      const entrants = [{ id: 'me', name: myName(), avatar: state.avatar, bot: false }];
       const names = [...C.BOT_NAMES].sort(() => Math.random() - 0.5);
-      for (let i = 0; i < bots; i++) entrants.push({ id: 'b' + i, name: '🤖 ' + names[i], color: C.COLORS[i + 1], bot: true });
+      // Computer players take the other avatars, so nobody shares one.
+      const free = C.AVATARS.filter((a) => a.id !== state.avatar).sort(() => Math.random() - 0.5);
+      for (let i = 0; i < bots; i++) entrants.push({ id: 'b' + i, name: '🤖 ' + names[i], avatar: free[i].id, bot: true });
       startSession({ mode: 'local', seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value });
       state.lastSolo = bots;
     };
