@@ -392,6 +392,32 @@ function findClip(clips, name) {
   return clips.find((c) => re.test(c.name)) || null;
 }
 
+// The stock clips swing head and tail a lot (a tail tip sweeps up to 40 degrees, and the
+// chain adds up), and the run is sped up as the race gets faster, so it reads as twitching.
+// Pull every head, neck and tail key halfway to that bone's average pose.
+const CALM_BONE = /^(Head|Neck|Tail)/i;
+const CALM_KEEP = 0.5; // share of the original swing that stays
+function calmClip(clip) {
+  const q = new T.Quaternion(), mean = new T.Quaternion();
+  for (const track of clip.tracks) {
+    const [bone, prop] = track.name.split('.');
+    if (prop !== 'quaternion' || !CALM_BONE.test(bone)) continue;
+    const v = track.values, n = v.length / 4;
+    // Average the keys (flipped onto one hemisphere first), then ease each one toward it.
+    let x = 0, y = 0, z = 0, w = 0;
+    for (let i = 0; i < n; i++) {
+      const sgn = v[i * 4] * v[0] + v[i * 4 + 1] * v[1] + v[i * 4 + 2] * v[2] + v[i * 4 + 3] * v[3] < 0 ? -1 : 1;
+      x += v[i * 4] * sgn; y += v[i * 4 + 1] * sgn; z += v[i * 4 + 2] * sgn; w += v[i * 4 + 3] * sgn;
+    }
+    mean.set(x, y, z, w).normalize();
+    for (let i = 0; i < n; i++) {
+      q.fromArray(v, i * 4).slerp(mean, 1 - CALM_KEEP);
+      q.toArray(v, i * 4);
+    }
+  }
+  return clip;
+}
+
 async function loadModel(name) {
   const gltf = await loader.loadAsync(`/models/${name}.glb`);
   const scene = gltf.scene;
@@ -401,7 +427,10 @@ async function loadModel(name) {
   const size = bb.getSize(new T.Vector3());
   const s = Math.min(DINO_LEN / size.x, DINO_H / size.y);
   const clips = {};
-  for (const k of ['Run', 'Jump', 'Death', 'Idle', 'Duck', 'Walk']) clips[k.toLowerCase()] = findClip(gltf.animations, k);
+  for (const k of ['Run', 'Jump', 'Death', 'Idle', 'Duck', 'Walk']) {
+    const clip = findClip(gltf.animations, k);
+    clips[k.toLowerCase()] = clip && k !== 'Death' ? calmClip(clip) : clip;
+  }
   models.set(name, { scene, clips, fit: { s, minX: bb.min.x, minY: bb.min.y, midZ: (bb.min.z + bb.max.z) / 2, h: size.y * s, len: size.x * s } });
 }
 
@@ -500,8 +529,10 @@ class DuckRig {
     this.b = b;
     this.tune = DUCK_POSE[model] || DUCK_POSE.default;
     inner.updateMatrixWorld(true);
-    // Every bone the pose touches is reset to its bind pose before the mixer runs, so
-    // offsets on bones a clip doesn't key never pile up frame after frame.
+    // Every bone the pose touches is put back where the animation last left it before the
+    // mixer runs, so the crouch offsets never pile up frame after frame. (Not the bind pose:
+    // the mixer skips writing a bone whose keyed value hasn't changed, and a bone reset to
+    // bind on those frames snaps away from the clip, which made head and tail twitch.)
     this.touched = Object.values(b).map((o) => ({ o, p: o.position.clone(), q: o.quaternion.clone() }));
     // Legs whose foot is a free IK target (parented outside the leg): keep those planted.
     this.legs = [];
@@ -519,6 +550,8 @@ class DuckRig {
       : [b.Body];
   }
   reset() { for (const t of this.touched) { t.o.position.copy(t.p); t.o.quaternion.copy(t.q); } }
+  // Remember the pose the mixer just produced: the next reset() returns to it.
+  keep() { for (const t of this.touched) { t.p.copy(t.o.position); t.q.copy(t.o.quaternion); } }
   // Remember / return to the pose the run cycle produced this frame, to re-pose if needed.
   snapshot() { for (const t of this.touched) { (t.sp ||= new T.Vector3()).copy(t.o.position); (t.sq ||= new T.Quaternion()).copy(t.o.quaternion); } }
   restore() { for (const t of this.touched) { t.o.position.copy(t.sp); t.o.quaternion.copy(t.sq); } }
@@ -644,6 +677,7 @@ class DinoActor {
     this.body.scale.x = damp(this.body.scale.x, squash ? 1.12 : 1, 30, ctx.dt);
     if (this.rig) this.rig.reset();
     if (this.mixer) this.mixer.update(ctx.dt);
+    if (this.rig) this.rig.keep();
     if (this.rig && this.duckK > 0.002) {
       // Crouch as low as the pose allows without pushing belly, head or tail below where
       // the plain run cycle already reaches (feet stay put: the legs are re-bent by IK).
@@ -700,7 +734,7 @@ class Renderer {
     this.gl = makeRenderer(canvas);
     this.scene = new T.Scene();
     this.camera = new T.PerspectiveCamera(34, 2, 5, 5000);
-    this.cam = { y: 0, duck: 0, shake: 0, lean: 0, fov: 34 };
+    this.cam = { shake: 0, fov: 34 };
     this.actors = new Map();
     this.obs = new Map();
     this.world = null;
@@ -818,7 +852,6 @@ class Renderer {
       strip.receiveShadow = true;
       this.trackGroup.add(strip);
     }
-    this.cam.y = 0;
   }
 
   // view: { world, players:[{id,name,avatar,color,y,duck,alive,score,me,deathDist}], countdown, banner, subBanner, hi }
@@ -830,6 +863,7 @@ class Renderer {
     const world = view.world;
     // The camera sits at your own distance, which runs ahead of world.dist once you've boosted.
     const W = view.dist ?? world.dist;
+    const WD = view.wdist ?? world.dist; // the shared distance, this frame
     const night = view.night ?? world.night;
     const back = -(this.lanes - 1) * this.gap;
 
@@ -840,7 +874,7 @@ class Renderer {
       const a = this.actors.get(p.id);
       if (!a) continue;
       const boosting = p.alive && C.isBoosting(p, world.tick);
-      const x = p.alive ? C.DINO_X + (world.dist + (p.ahead || 0) - W) : C.DINO_X - (W - (p.deathDist ?? W));
+      const x = p.alive ? C.DINO_X + (WD + (p.ahead || 0) - W) : C.DINO_X - (W - (p.deathDist ?? W));
       a.root.visible = !p.gone && x > -400 && x < 2200;
       a.root.position.x = x;
       a.root.position.y = p.alive ? p.y : 0;
@@ -945,22 +979,17 @@ class Renderer {
 
   moveCamera(me, world, dt, back) {
     const c = this.cam;
-    const y = me ? (me.alive ? me.y : 0) : 0;
-    const ducking = me && me.alive && me.duck && me.y < 1;
-    c.y = damp(c.y, y, 6, dt);
-    c.duck = damp(c.duck, ducking ? 1 : 0, 10, dt);
-    const fast = (world.speed - C.SPEED_START) / (C.SPEED_MAX - C.SPEED_START);
-    c.fov = damp(c.fov, 34 + Math.max(0, this.lanes - 4) * 1.3 + fast * 6, 2, dt); // wider for big packs, and as the speed climbs
+    // The camera holds still: it frames the pack and lets the dinos do the moving. (Following
+    // jumps, swinging with the course or zooming with speed made the whole view swim.)
+    c.fov = 34 + Math.max(0, this.lanes - 4) * 1.3; // wider for big packs
     if (me && !me.alive && !c.died) { c.died = true; c.shake = 1; }
     if (me && me.alive) c.died = false;
     c.shake = Math.max(0, c.shake - dt * 2.5);
-    // Lean into the run: the camera swings slowly around the pack as the course goes by.
-    c.lean = damp(c.lean, Math.sin(world.dist / 2600) * 0.16, 1.5, dt);
 
     const depth = -back;
-    let dist = 400 + depth * 0.5 - fast * 30;
-    const yaw = -0.1 + c.lean - c.y * 0.0012;                           // view slightly from behind the dinos
-    const pitch = 0.27 + depth * 0.0004 - c.y * 0.0012 - c.duck * 0.05; // tilt shifts as you jump and duck
+    let dist = 400 + depth * 0.5;
+    const yaw = -0.1;                        // view slightly from behind the dinos
+    const pitch = 0.27 + depth * 0.0004;
     // The framing is tuned for a 2:1 screen. On taller or narrower screens keep enough
     // track in view: widen the lens up to a point, then pull the camera back.
     let fov = c.fov;
@@ -975,7 +1004,7 @@ class Renderer {
     }
     // Aim so your dino sits near the left edge whatever the screen's width.
     const halfW = dist * Math.tan(T.MathUtils.degToRad(fov / 2)) * cam.aspect;
-    const focus = new T.Vector3(C.DINO_X - 45 + halfW, 48 + c.y * 0.5 - c.duck * 6, -depth * 0.4);
+    const focus = new T.Vector3(C.DINO_X - 45 + halfW, 48, -depth * 0.4);
     cam.position.set(
       focus.x + Math.sin(yaw) * Math.cos(pitch) * dist,
       focus.y + Math.sin(pitch) * dist,

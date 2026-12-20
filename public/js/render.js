@@ -196,6 +196,7 @@
       const { ctx } = this;
       const world = view.world;
       const D = view.dist ?? world.dist;
+      const WD = view.wdist ?? world.dist; // the shared distance, this frame
       const night = view.night ?? world.night;
       const oy = this.oy || 0;
       ctx.setTransform(this.scale, 0, 0, this.scale, 0, oy * this.scale);
@@ -275,7 +276,7 @@
       for (let k = L.lanes.length - 1; k >= 0; k--) {
         const { p, g, dx } = L.lanes[k];
         // Birds fly at each lane's dino, so they're placed by that dino's own distance.
-        const laneDist = p.alive ? world.dist + (p.ahead || 0) : D;
+        const laneDist = p.alive ? WD + (p.ahead || 0) : D;
         for (const o of world.course.obstacles) {
           if (o.x - D + dx > W + 10) break; // a bird ahead is never left of its base x
           const sx = C.obstacleX(o, laneDist) - D + dx;
@@ -290,7 +291,7 @@
           else drawCactus(ctx, sx, g, o, night);
         }
         // Each dino sits at its own distance; a crashed one stays where it fell and drifts left.
-        let x = C.DINO_X + dx + (world.dist + (p.ahead || 0) - D), alpha = 1;
+        let x = C.DINO_X + dx + (WD + (p.ahead || 0) - D), alpha = 1;
         if (!p.alive) {
           if (p.deathDist != null) { x = C.DINO_X + dx - (D - p.deathDist); alpha = solo ? Math.max(0.25, 1 - (world.tick - (p.deathTick || 0)) / 60) : 0.55; }
           else alpha = Math.max(0, 0.6 - (world.tick - (p.deathTick || 0)) / 90);
