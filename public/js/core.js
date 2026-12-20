@@ -274,7 +274,7 @@
   }
 
   return {
-    TICK_RATE, DT, TICK_MS, DINO_X, GRAVITY, JUMP_V, SPEED_START, SPEED_MAX, COLORS, AVATARS, avatarOf, isAvatar,
+    TICK_RATE, DT, TICK_MS, DINO_X, GRAVITY, JUMP_V, FAST_FALL, SPEED_START, SPEED_MAX, COLORS, AVATARS, avatarOf, isAvatar,
     BOT_LEVELS, BOT_NAMES, mulberry32, speedAt, scoreOf, nightAt, Course, World, Bot,
     newDino, stepDino, isDucking, onGround, collides, obstacleX, BIRD_FLY,
     BOOST_TICKS, BOOST_EARN_TICKS, BOOST_MULT, distOf, isBoosting, boostCharges, boostExtra, canBoost, speedOf,

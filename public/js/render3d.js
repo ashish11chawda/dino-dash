@@ -427,7 +427,7 @@ async function loadModel(name) {
   const size = bb.getSize(new T.Vector3());
   const s = Math.min(DINO_LEN / size.x, DINO_H / size.y);
   const clips = {};
-  for (const k of ['Run', 'Jump', 'Death', 'Idle', 'Duck', 'Walk']) {
+  for (const k of ['Run', 'Jump', 'Death', 'Idle', 'Duck', 'Walk', 'Attack', 'Wave', 'Yes']) {
     const clip = findClip(gltf.animations, k);
     clips[k.toLowerCase()] = clip && k !== 'Death' ? calmClip(clip) : clip;
   }
@@ -652,10 +652,11 @@ class DinoActor {
     this.current = a;
   }
 
-  // p: the racer (y, duck, alive); ctx: { dt, speed, countdown }
+  // p: the racer (y, duck, alive); ctx: { dt, speed, countdown, pose }
+  // pose: the clip to play on the ground in place of the run (the showroom stands or dances).
   update(p, ctx) {
     const airborne = p.y > 0.5;
-    let want = 'run';
+    let want = ctx.pose && this.actions[ctx.pose] ? ctx.pose : 'run';
     if (!p.alive) want = 'death';
     else if (ctx.countdown > 0) want = 'idle';
     else if (airborne) want = 'jump';
@@ -1265,6 +1266,381 @@ function tickPreview(now) {
   c.drawImage(src, 0, 0, size, size);
 }
 
+// ---------------------------------------------------------------- the dino viewer
+// A little stage for one dino: drag to turn it around, and make it jump, duck and dance.
+// Jumps use the race's own physics (same height and air time), and ducking is the race pose.
+const BEAT = 0.5;     // seconds per beat: the dance runs at 120 bpm
+const BAR = 16;       // beats per dance routine, then it repeats
+const STAGE_R = 70;
+// ---------------------------------------------------------------- the dance party
+// While the dino dances the stage turns into a club: the daylight dims, coloured spotlights
+// sweep the floor with visible beams, a mirror ball spins behind the dino scattering
+// sparkles, and confetti pops in random bursts. It all fades back to day when the dance stops.
+const PARTY_COLORS = ['#ff3fa4', '#3fd8ff', '#ffe03f', '#7dff5a', '#b067ff', '#ff8a3f'];
+const CONFETTI = 360;
+const SPOT = 2.2; // spotlight strength at full party
+const CLUB = { sky: '#120a26', fog: '#1d1238', hemi: 0.32, sun: 0.45, rim: 0.3 };
+const _c1 = new T.Color(), _c2 = new T.Color(), _m4 = new T.Matrix4(), _p = new T.Vector3(), _s = new T.Vector3(), _qc = new T.Quaternion(), _e = new T.Euler();
+const disco = {
+  k: 0, nextBurst: 0, t: 0,
+  build(s, lights) {
+    this.scene = s;
+    this.lights = lights;
+    // Spotlights high around the stage, each with a soft visible beam.
+    this.spots = PARTY_COLORS.slice(0, 4).map((hex, i) => {
+      const sp = new T.SpotLight(hex, 0, 0, 0.15, 0.45, 0);
+      const a = (i / 4) * Math.PI * 2 + 0.4;
+      sp.position.set(Math.cos(a) * 170, 300, Math.sin(a) * 170);
+      s.add(sp, sp.target);
+      const beamGeo = new T.ConeGeometry(1, 1, 24, 1, true).translate(0, -0.5, 0); // apex at the origin
+      const beam = new T.Mesh(beamGeo, new T.MeshBasicMaterial({
+        color: hex, transparent: true, opacity: 0, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide, fog: false,
+      }));
+      beam.visible = false;
+      s.add(beam);
+      return { sp, beam, phase: i * 1.7, speed: 0.7 + i * 0.23 };
+    });
+    // The mirror ball: faceted chrome on a cord, with its own little light so it glitters.
+    this.ball = new T.Group();
+    const facets = new T.Mesh(new T.IcosahedronGeometry(13, 2), new T.MeshStandardMaterial({
+      color: '#e6ecf5', metalness: 0.35, roughness: 0.2, flatShading: true, emissive: '#4a5068',
+    }));
+    const cord = mesh(new T.CylinderGeometry(0.5, 0.5, 300, 6), std('#333344'), 0, 163, 0);
+    this.ball.add(facets, cord);
+    this.ballLight = new T.PointLight('#ffffff', 0, 0, 0);
+    this.ball.add(this.ballLight);
+    this.ballFacets = facets;
+    this.ball.visible = false;
+    s.add(this.ball);
+    // Sparkles from the mirror ball: bright dots turning slowly around the whole room.
+    const n = 260, pos = new Float32Array(n * 3), cols = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const u = hash(i * 3 + 1) * 2 - 1, th = hash(i * 5 + 2) * Math.PI * 2, r = 260 + hash(i * 7) * 380;
+      const sq = Math.sqrt(1 - u * u);
+      pos[i * 3] = Math.cos(th) * sq * r; pos[i * 3 + 1] = Math.abs(u) * r * 0.7 + 10; pos[i * 3 + 2] = Math.sin(th) * sq * r;
+      _c1.set(hash(i) < 0.6 ? '#ffffff' : PARTY_COLORS[i % PARTY_COLORS.length]).toArray(cols, i * 3);
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.BufferAttribute(pos, 3));
+    g.setAttribute('color', new T.BufferAttribute(cols, 3));
+    this.sparkles = new T.Points(g, new T.PointsMaterial({
+      size: 4, vertexColors: true, transparent: true, opacity: 0, blending: T.AdditiveBlending, depthWrite: false, fog: false,
+    }));
+    this.sparkles.visible = false;
+    s.add(this.sparkles);
+    // Confetti: one instanced mesh of little paper rectangles.
+    this.conf = new T.InstancedMesh(new T.PlaneGeometry(2.6, 4.4), new T.MeshBasicMaterial({ side: T.DoubleSide }), CONFETTI);
+    this.conf.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    this.conf.frustumCulled = false;
+    this.bits = [];
+    for (let i = 0; i < CONFETTI; i++) {
+      this.conf.setColorAt(i, _c1.set(PARTY_COLORS[i % PARTY_COLORS.length]));
+      this.bits.push({ live: false, p: new T.Vector3(), v: new T.Vector3(), r: new T.Vector3(), w: new T.Vector3(), rest: 0, life: 0 });
+      this.conf.setMatrixAt(i, _m4.makeScale(0, 0, 0));
+    }
+    s.add(this.conf);
+    this.cursor = 0;
+  },
+
+  reset() {
+    this.k = 0; this.t = 0; this.nextBurst = 0.2;
+    for (const b of this.bits) b.live = false;
+    this.apply(0);
+  },
+
+  // A burst of confetti from a random spot above the stage (or a given one).
+  burst(n = 40 + Math.floor(Math.random() * 40), at = null) {
+    const a = Math.random() * Math.PI * 2, d = Math.random() * 70;
+    const o = at || _p.set(Math.cos(a) * d, 120 + Math.random() * 70, Math.sin(a) * d);
+    const ox = o.x, oy = o.y, oz = o.z;
+    for (let j = 0; j < n; j++) {
+      const b = this.bits[this.cursor];
+      this.cursor = (this.cursor + 1) % CONFETTI;
+      const th = Math.random() * Math.PI * 2, sp = 40 + Math.random() * 110;
+      b.live = true; b.rest = 0; b.life = 0;
+      b.p.set(ox, oy, oz);
+      b.v.set(Math.cos(th) * sp, 30 + Math.random() * 90, Math.sin(th) * sp);
+      b.r.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      b.w.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+    }
+  },
+
+  // Blend the lighting between day (k = 0) and club (k = 1).
+  apply(k) {
+    const L = this.lights, s = this.scene;
+    s.background.copy(_c1.set(DAY.sky).lerp(_c2.set(CLUB.sky), k));
+    s.fog.color.copy(_c1.set(DAY.horizon).lerp(_c2.set(CLUB.fog), k));
+    L.hemi.intensity = lerp(DAY.hemi, CLUB.hemi, k);
+    L.sun.intensity = lerp(DAY.sun, CLUB.sun, k);
+    L.rim.intensity = lerp(0.9, CLUB.rim, k);
+    const on = k > 0.01;
+    for (const sp of this.spots) { sp.beam.visible = on; sp.beam.material.opacity = 0.09 * k; sp.sp.intensity = SPOT * k; }
+    this.ball.visible = on;
+    this.ballLight.intensity = 1.5 * k;
+    this.sparkles.visible = on;
+    this.sparkles.material.opacity = k;
+  },
+
+  update(dt, dancing, cam, beat) {
+    this.k = damp(this.k, dancing ? 1 : 0, 3, dt);
+    this.t += dt;
+    const k = this.k;
+    this.apply(k);
+    if (k > 0.01) {
+      // Spotlights sweep in loops over the stage; brighter on the beat.
+      const pulse = 0.75 + 0.25 * Math.pow(1 - (beat % 1), 3);
+      for (const s of this.spots) {
+        const a = this.t * s.speed + s.phase;
+        s.sp.target.position.set(Math.cos(a) * 60 + Math.sin(a * 1.7) * 30, 0, Math.sin(a * 1.3) * 60);
+        s.sp.intensity = SPOT * k * pulse;
+        const from = s.sp.position, to = s.sp.target.position;
+        _p.copy(to).sub(from);
+        const len = _p.length();
+        const rad = len * Math.tan(s.sp.angle) * 0.8;
+        s.beam.position.copy(from);
+        s.beam.quaternion.setFromUnitVectors(_s.set(0, -1, 0), _p.normalize());
+        s.beam.scale.set(rad, len, rad);
+      }
+      // The ball hangs just behind the dino, as the camera sees it.
+      _p.set(cam.position.x, 0, cam.position.z).normalize();
+      this.ball.position.set(-_p.x * 130 + _p.z * 45, lerp(330, 62, k), -_p.z * 130 - _p.x * 45); // behind, a little to the side
+      this.ballFacets.rotation.y += dt * 1.4;
+      this.ballFacets.material.emissiveIntensity = 0.6 + 0.8 * pulse;
+      this.sparkles.rotation.y -= dt * 0.35;
+      this.sparkles.material.size = 3 + 2 * pulse;
+      // Confetti pops at random moments while the dance is on.
+      if (dancing) {
+        this.nextBurst -= dt;
+        if (this.nextBurst <= 0) { this.burst(); this.nextBurst = 0.5 + Math.random() * 1.6; }
+      }
+    }
+    // Confetti physics: a puff outward, then flutter down; it lies on the floor a moment.
+    for (let i = 0; i < CONFETTI; i++) {
+      const b = this.bits[i];
+      if (!b.live) continue;
+      b.life += dt;
+      if (b.rest > 0) {
+        b.rest += dt;
+        if (b.rest > 2.5) { b.live = false; this.conf.setMatrixAt(i, _m4.makeScale(0, 0, 0)); continue; }
+      } else {
+        b.v.y -= 160 * dt;
+        const drag = Math.exp(-2.2 * dt);
+        b.v.x *= drag; b.v.z *= drag;
+        if (b.v.y < -45) b.v.y = -45; // paper falls slowly
+        b.p.addScaledVector(b.v, dt);
+        b.p.x += Math.sin(b.life * 5 + i) * 12 * dt; // flutter
+        b.r.addScaledVector(b.w, dt);
+        const floor = Math.hypot(b.p.x, b.p.z) < STAGE_R + 2 ? 4.3 : 0.3;
+        if (b.p.y <= floor) { b.p.y = floor; b.rest = 0.001; b.r.set(-Math.PI / 2, 0, b.r.z); }
+      }
+      const shrink = b.rest > 1.8 ? Math.max(0, 1 - (b.rest - 1.8) / 0.7) : 1;
+      _qc.setFromEuler(_e.set(b.r.x, b.r.y, b.r.z));
+      this.conf.setMatrixAt(i, _m4.compose(b.p, _qc, _s.setScalar(shrink)));
+    }
+    this.conf.instanceMatrix.needsUpdate = true;
+  },
+};
+
+const showroom = {
+  gl: null, scene: null, camera: null, canvas: null, actor: null, holder: null, raf: 0,
+  y: 0, vy: 0, duck: false, dancing: false, danceT: 0, amp: 0, yaw: 0.75, spinV: 0, drag: null, look: 0, last: 0,
+  build() {
+    this.gl = makeRenderer(document.createElement('canvas'));
+    const s = (this.scene = new T.Scene());
+    s.background = col(DAY.sky);
+    s.fog = new T.Fog(DAY.horizon, 700, 2600);
+    const hemi = new T.HemisphereLight(DAY.sky, DAY.ground, DAY.hemi);
+    s.add(hemi);
+    const sun = new T.DirectionalLight(DAY.sunCol, DAY.sun);
+    sun.position.set(-120, 260, 160);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    const sc = sun.shadow.camera;
+    sc.left = -140; sc.right = 140; sc.top = 220; sc.bottom = -140; sc.near = 10; sc.far = 800;
+    sun.shadow.bias = -0.0008;
+    sun.shadow.normalBias = 0.6;
+    s.add(sun, sun.target);
+    const rim = new T.DirectionalLight('#bfe3ff', 0.9);
+    rim.position.set(140, 90, -160);
+    s.add(rim);
+    disco.build(s, { hemi, sun, rim });
+
+    const ground = mesh(new T.CircleGeometry(3000, 48), std(DAY.ground, { roughness: 1 }));
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    const stage = mesh(new T.CylinderGeometry(STAGE_R, STAGE_R + 4, 4, 48), std(DAY.track, { roughness: 1 }), 0, 2, 0);
+    stage.receiveShadow = true;
+    const rimRing = mesh(new T.TorusGeometry(STAGE_R + 2, 2.2, 8, 64), MAT.post, 0, 4, 0);
+    rimRing.rotation.x = Math.PI / 2;
+    s.add(ground, stage, shadowed(rimRing));
+    // A ring of scenery around the stage, so turning the dino shows a little desert.
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + hash(i) * 0.4;
+      const m = mesaGroup(i);
+      const d = 900 + hash(i * 3) * 700;
+      m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d);
+      s.add(m);
+    }
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + hash(i * 5) * 0.5;
+      const m = uprightCactus(i * 13 + 5);
+      const d = 200 + hash(i * 7) * 260;
+      m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d);
+      s.add(m);
+    }
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const m = cloud(i * 7 + 1);
+      m.position.set(Math.cos(a) * 1500, 380 + hash(i * 5) * 300, Math.sin(a) * 1500);
+      m.lookAt(0, m.position.y, 0);
+      s.add(m);
+    }
+    // holder: jump height and dance moves, turning about the dino's middle.
+    this.holder = new T.Group();
+    this.holder.position.y = 4;
+    s.add(this.holder);
+    this.camera = new T.PerspectiveCamera(32, 1, 5, 6000);
+  },
+
+  // host: an element the viewer's own canvas is put in (it fills it).
+  open(host, avatarId) {
+    if (!assetsReady) return false;
+    if (!this.gl) this.build();
+    this.close();
+    const canvas = (this.canvas = this.gl.domElement);
+    canvas.className = 'viewer-gl';
+    host.append(canvas);
+    this.actor = new DinoActor(avatarId);
+    this.actor.root.position.set(-this.actor.len / 2, 0, 0);
+    this.holder.add(this.actor.root);
+    this.actor.update({ y: 0, duck: false, alive: true }, { dt: 0, speed: C.SPEED_START, countdown: 0, pose: 'idle' });
+    Object.assign(this, { y: 0, vy: 0, duck: false, dancing: false, danceT: 0, amp: 0, yaw: 0.75, spinV: 0, look: 0 });
+    disco.reset();
+    this.bindDrag(canvas);
+    this.last = performance.now();
+    const loop = (now) => { this.raf = requestAnimationFrame(loop); this.frame(now); };
+    this.raf = requestAnimationFrame(loop);
+    return true;
+  },
+
+  close() {
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    if (this.unbind) this.unbind();
+    this.unbind = null;
+    if (this.actor) { this.holder.remove(this.actor.root); this.actor.dispose(); this.actor = null; }
+    if (this.canvas) this.canvas.remove();
+    this.canvas = null;
+  },
+
+  jump() {
+    if (!this.actor || this.y > 0.5) return false;
+    this.vy = C.JUMP_V;
+    this.y = 0.01;
+    return true;
+  },
+  setDuck(on) { this.duck = !!on; },
+  setDance(on) {
+    this.dancing = !!on;
+    if (on) { this.danceT = 0; disco.burst(80); }
+    return this.dancing;
+  },
+
+  bindDrag(cv) {
+    const down = (e) => { this.drag = { x: e.clientX, t: performance.now() }; this.spinV = 0; cv.setPointerCapture?.(e.pointerId); };
+    const move = (e) => {
+      if (!this.drag) return;
+      const now = performance.now(), dx = e.clientX - this.drag.x;
+      this.yaw -= dx * 0.012;
+      this.spinV = (-dx * 0.012) / Math.max(0.008, (now - this.drag.t) / 1000);
+      this.drag = { x: e.clientX, t: now };
+    };
+    const up = () => { if (this.drag && performance.now() - this.drag.t > 80) this.spinV = 0; this.drag = null; };
+    cv.addEventListener('pointerdown', down);
+    cv.addEventListener('pointermove', move);
+    for (const ev of ['pointerup', 'pointercancel']) cv.addEventListener(ev, up);
+    this.unbind = () => {
+      cv.removeEventListener('pointerdown', down);
+      cv.removeEventListener('pointermove', move);
+      for (const ev of ['pointerup', 'pointercancel']) cv.removeEventListener(ev, up);
+    };
+  },
+
+  // The dance: 8 beats of grooving (stepping, bouncing, swaying), a hop-spin, a shimmy,
+  // then a flourish (a roar, or a wave and a nod from the cartoon dino).
+  choreo(dt) {
+    const a = this.actor;
+    this.amp = damp(this.amp, this.dancing && !this.duck ? 1 : 0, 8, dt);
+    if (this.dancing) this.danceT += dt;
+    const beat = this.danceT / BEAT, b = Math.floor(beat) % BAR, f = beat % 1;
+    // The hop-spin gets a big shower of confetti from right above.
+    if (this.dancing && b === 8 && this.lastB !== 8) disco.burst(110, _p.set(0, 170, 0));
+    this.lastB = b;
+    const m = { bounce: 0, roll: 0, yaw: 0, pitch: 0, pose: 'idle' };
+    if (this.amp > 0.01) {
+      if (b < 8) {
+        m.pose = 'walk';
+        m.bounce = Math.abs(Math.sin(beat * Math.PI)) * 7;
+        m.roll = Math.sin(beat * Math.PI) * 0.16;
+        m.yaw = Math.sin(beat * Math.PI * 0.5) * 0.4;
+        m.pitch = Math.sin(beat * Math.PI * 2) * 0.05;
+      } else if (b < 10) {
+        const t = ((b - 8) + f) / 2; // hop-spin over two beats
+        m.pose = 'idle';
+        m.yaw = Math.PI * 2 * (t * t * (3 - 2 * t));
+        m.bounce = Math.sin(t * Math.PI) * 26;
+      } else if (b < 12) {
+        m.pose = 'idle';
+        m.roll = Math.sin(beat * Math.PI * 4) * 0.13;
+        m.bounce = Math.abs(Math.sin(beat * Math.PI * 2)) * 3;
+      } else {
+        m.pose = a.actions.wave ? (b < 14 ? 'wave' : 'yes') : a.actions.attack ? 'attack' : 'idle';
+        m.bounce = Math.abs(Math.sin(beat * Math.PI)) * 4;
+        m.pitch = -0.08 * Math.sin(Math.min(1, ((b - 12) + f) / 4) * Math.PI);
+      }
+    }
+    const k = this.amp;
+    const h = this.holder;
+    h.position.y = 4 + this.y + m.bounce * k;
+    h.rotation.set(m.roll * k, m.yaw * k, m.pitch * k, 'YXZ');
+    return this.dancing && !this.duck ? m.pose : 'idle';
+  },
+
+  frame(now) {
+    const cv = this.canvas;
+    if (!cv || !this.actor || !cv.isConnected) return;
+    const dt = Math.min(0.05, (now - this.last) / 1000 || 0);
+    this.last = now;
+    // Jump physics: the race's own gravity, and holding duck in the air drops you faster.
+    if (this.y > 0) {
+      this.vy -= C.GRAVITY * (this.duck ? C.FAST_FALL : 1) * dt;
+      this.y += this.vy * dt;
+      if (this.y <= 0) { this.y = 0; this.vy = 0; }
+    }
+    const pose = this.choreo(dt);
+    this.actor.update({ y: this.y, duck: this.duck, alive: true }, { dt, speed: C.SPEED_START, countdown: 0, pose });
+
+    // Spin with a little momentum after a flick.
+    if (!this.drag) { this.yaw += this.spinV * dt; this.spinV = damp(this.spinV, 0, 3, dt); }
+    const w = Math.round(cv.clientWidth * dpr()), hgt = Math.round(cv.clientHeight * dpr());
+    if (!w || !hgt) return;
+    if (cv.width !== w || cv.height !== hgt) { this.gl.setPixelRatio(1); this.gl.setSize(w, hgt, false); }
+    const aspect = w / hgt, cam = this.camera;
+    cam.aspect = aspect;
+    // Fit the dino (and the top of its jump, half-followed) on screen whatever the shape.
+    const half = Math.max(this.actor.len * 0.68, this.actor.height * 1.05, 44);
+    const vHalf = (cam.fov * Math.PI) / 360, fit = Math.min(Math.tan(vHalf), Math.tan(vHalf) * aspect);
+    const r = half / fit + 8;
+    this.look = this.y * 0.85; // the jump is a smooth arc already: follow it without lag
+    const ty = 4 + this.actor.height * 0.55 + this.look;
+    cam.position.set(Math.sin(this.yaw) * r, ty + r * 0.22, Math.cos(this.yaw) * r);
+    cam.lookAt(0, ty, 0);
+    cam.updateProjectionMatrix();
+    disco.update(dt, this.dancing, cam, this.danceT / BEAT);
+    this.gl.render(this.scene, cam);
+  },
+};
+
 async function loadAssets() {
   const names = [...new Set(C.AVATARS.map((a) => a.model))];
   const results = await Promise.allSettled(names.map(loadModel));
@@ -1283,5 +1659,13 @@ window.DinoRender3D = {
   thumb: (id) => preview.thumbs.get(id) || '',
   // Spin the chosen avatar in a 2D canvas (the picker's big preview).
   setLivePreview(canvas, id) { preview.live = canvas; if (id) preview.liveId = C.avatarOf(id).id; },
+  // The dino viewer: open it on a canvas, then jump / duck / dance; close when done.
+  viewer: {
+    open: (host, id) => showroom.open(host, C.avatarOf(id).id),
+    close: () => showroom.close(),
+    jump: () => showroom.jump(),
+    setDuck: (on) => showroom.setDuck(on),
+    setDance: (on) => showroom.setDance(on),
+  },
 };
 loadAssets();
