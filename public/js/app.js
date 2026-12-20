@@ -54,11 +54,13 @@
     supported() { const d = document.documentElement; return !!(d.requestFullscreen || d.webkitRequestFullscreen); },
     active() { return !!(document.fullscreenElement || document.webkitFullscreenElement); },
     enter() {
-      if (!this.wanted || this.active() || !this.supported()) return;
+      if (!this.wanted || this.active() || this.pending || !this.supported()) return;
+      this.pending = true;
+      setTimeout(() => { this.pending = false; }, 1000);
       const d = document.documentElement;
       try {
         const p = (d.requestFullscreen || d.webkitRequestFullscreen).call(d, { navigationUI: 'hide' });
-        if (p && p.then) p.then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => {});
+        if (p && p.then) p.then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => { this.pending = false; });
       } catch {}
     },
     exit() {
@@ -638,7 +640,7 @@
       if (state.screen !== 'game') return;
       if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
         e.preventDefault();
-        if (!e.repeat) press();
+        if (!e.repeat) { press(); Fullscreen.enter(); } // retry if the start didn't get fullscreen
       } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
         e.preventDefault(); duck(true);
       } else if (e.code === 'Enter' && !$('#results').hidden) {
