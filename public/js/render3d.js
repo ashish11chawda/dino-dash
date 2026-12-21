@@ -821,6 +821,14 @@ class Renderer {
     this.posts = new T.InstancedMesh(p.geo(), p.mat, 24);
     this.postTops = new T.InstancedMesh(new T.SphereGeometry(p.topR || 2.6, 10, 8).translate(p.topX || 0, p.topY, 0), p.topMat, 24);
     for (const m of [this.posts, this.postTops]) { m.frustumCulled = false; m.castShadow = true; m.count = 0; s.add(m); }
+    // A strip of water behind the track (backwaters, the sea, the river), when the theme has one.
+    if (this.water) { s.remove(this.water); this.water.geometry.dispose(); this.water = null; }
+    if (th.water) {
+      this.water = mesh(new T.PlaneGeometry(10000, th.water.far - th.water.near), new T.MeshStandardMaterial({ color: th.water.day, roughness: 0.18, metalness: 0.15 }));
+      this.water.rotation.x = -Math.PI / 2;
+      this.water.receiveShadow = true;
+      s.add(this.water);
+    }
     MAT.pebble.color.set(th.pebble);
     cloudMat.color.set(th.cloudCol);
     this.moonDisc.scale.setScalar(th.moon);
@@ -956,6 +964,7 @@ class Renderer {
     this.sun.intensity = lerp(DAY.sun, NIGHT.sun, night);
     this.groundMat.color.set(DAY.ground).lerp(col(NIGHT.ground), night);
     this.trackMat.color.set(DAY.track).lerp(col(NIGHT.track), night);
+    if (this.water) this.water.material.color.set(this.theme.water.day).lerp(col(this.theme.water.night), night);
     cloudMat.opacity = lerp(0.95, 0.2, night);
     this.starMat.opacity = night;
     this.sunDisc.visible = night < 0.5;
@@ -971,7 +980,7 @@ class Renderer {
       for (let j = 0; j < 4 && n < 420; j++) {
         const r = hash(k * 13 + j * 101);
         if (r < 0.5) continue;
-        t.position.set(k * seg - W + hash(k * 7 + j) * seg, 0.6, 30 - hash(k * 3 + j * 17) * (-back + 140));
+        t.position.set(k * seg - W + hash(k * 7 + j) * seg, 0.6, 30 - hash(k * 3 + j * 17) * (-back + (this.water ? 50 : 140)));
         t.rotation.set(r * 2, r * 3, 0);
         const sc = r > 0.93 ? 2.2 : 1;
         t.scale.set(sc, sc * 0.6, sc);
@@ -993,10 +1002,12 @@ class Renderer {
     this.posts.count = this.postTops.count = n;
     this.posts.instanceMatrix.needsUpdate = this.postTops.instanceMatrix.needsUpdate = true;
     // A few upright cacti well behind the track.
+    const [mz0, mzD] = this.theme.midZ || [90, 380];
+    if (this.water) this.water.position.set(1000, 0.25, back - (this.theme.water.near + this.theme.water.far) / 2);
     this.decor.forEach((m, i) => {
       const segD = 260, k = Math.floor((W - 600) / segD) + i;
       m.visible = hash(k * 5 + 1) > 0.4;
-      m.position.set(k * segD - W + hash(k) * 120, 0, back - 90 - hash(k * 9) * 380);
+      m.position.set(k * segD - W + hash(k) * 120, 0, back - mz0 - hash(k * 9) * mzD);
       m.rotation.y = hash(k * 2) * 6;
     });
     // Rocks far back: real 3D parallax does the rest.
@@ -1562,6 +1573,13 @@ const showroom = {
       prop.rotation.y = ry;
       prop.scale.setScalar(1.6);
       g.add(prop);
+    }
+    // Water themes: the stage stands on an island in a ring of water.
+    if (th.water) {
+      const ring = mesh(new T.RingGeometry(130, 760, 64), new T.MeshStandardMaterial({ color: th.water.day, roughness: 0.18, metalness: 0.15 }), 0, 0.3, 0);
+      ring.rotation.x = -Math.PI / 2;
+      ring.receiveShadow = true;
+      g.add(ring);
     }
     const fly = th.flyer({ type: 'bird', x: 0, y: 0, w: 42, h: 24, lvl: 2, id: 7 }, 1, 40);
     fly.position.set(300, 0, 0);
