@@ -37,6 +37,47 @@
     go() { this.beep(660, 1100, 0.2, 'triangle', 0.06); },
     boost() { this.beep(300, 1400, 0.35, 'sawtooth', 0.05); },
     charge() { this.beep(990, 1480, 0.1, 'triangle', 0.04); },
+    // A burst of filtered noise sweeping f1 → f2: wind, wing whooshes.
+    noise(f1, f2, dur, vol = 0.08, q = 1.2) {
+      if (this.muted || !this.ctx) return;
+      const t = this.ctx.currentTime, n = Math.ceil(this.ctx.sampleRate * dur);
+      if (!this.noiseBuf || this.noiseBuf.length < n) {
+        this.noiseBuf = this.ctx.createBuffer(1, Math.max(n, this.ctx.sampleRate), this.ctx.sampleRate);
+        const ch = this.noiseBuf.getChannelData(0);
+        for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
+      }
+      const src = this.ctx.createBufferSource(), f = this.ctx.createBiquadFilter(), g = this.ctx.createGain();
+      src.buffer = this.noiseBuf;
+      f.type = 'bandpass'; f.Q.value = q;
+      f.frequency.setValueAtTime(f1, t);
+      f.frequency.exponentialRampToValueAtTime(f2, t + dur);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.3);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(f).connect(g).connect(this.ctx.destination);
+      src.start(t); src.stop(t + dur + 0.02);
+    },
+    // Run a sound a moment from now.
+    later(sec, fn) { if (this.ctx) setTimeout(fn, sec * 1000); },
+    // Each theme's flyer announces itself as it comes on screen.
+    flyer(theme) {
+      if (theme === 'thar') { // a peacock's "may-awe", twice
+        this.beep(700, 1250, 0.16, 'sawtooth', 0.035);
+        this.later(0.17, () => this.beep(1250, 620, 0.22, 'sawtooth', 0.035));
+        this.later(0.55, () => this.beep(720, 1300, 0.14, 'sawtooth', 0.03));
+        this.later(0.7, () => this.beep(1300, 640, 0.2, 'sawtooth', 0.03));
+      } else if (theme === 'kutch') { // a flock honking
+        for (let i = 0; i < 4; i++) this.later(i * 0.13 + Math.random() * 0.05, () => this.beep(430 + Math.random() * 120, 360, 0.09, 'square', 0.03));
+        this.noise(500, 1400, 0.5, 0.05, 0.8);
+      } else if (theme === 'delhi') { // a jet roaring past
+        this.noise(400, 2600, 0.35, 0.1, 0.6);
+        this.later(0.3, () => this.noise(2600, 250, 0.9, 0.11, 0.5));
+        this.beep(140, 70, 1.1, 'sawtooth', 0.025);
+      } else { // the dragon's growl
+        this.beep(110, 70, 0.45, 'sawtooth', 0.05);
+        this.noise(300, 120, 0.45, 0.06, 1);
+      }
+    },
   };
 
   // ---------------- small UI helpers ----------------
@@ -112,6 +153,14 @@
     sel.innerHTML = '';
     for (const g of [0, ...C.RACE_GOALS]) {
       const o = el('option', null, goalName(g)); o.value = g; if (g === value) o.selected = true; sel.append(o);
+    }
+  }
+  // Race themes: the host picks one for the room (or a solo player for their run).
+  const themeName = (id) => { const t = C.themeOf(id); return `${t.icon} ${t.name}`; };
+  function fillThemes(sel, value) {
+    sel.innerHTML = '';
+    for (const t of C.THEMES) {
+      const o = el('option', null, themeName(t.id)); o.value = t.id; if (t.id === value) o.selected = true; sel.append(o);
     }
   }
   const fmtTime = (t) => t.toFixed(1) + ' s';
@@ -364,7 +413,7 @@
       $('#results').hidden = true;
       startSession({
         mode: 'net', gameId: m.g, seed: m.seed, startAt: m.startAt, entrants: m.entrants, meId: Net.id,
-        spectate: !!m.spectate, botLevel: m.botLevel, goal: m.goal,
+        spectate: !!m.spectate, botLevel: m.botLevel, goal: m.goal, theme: m.theme,
       });
     },
     // In-race messages carry their race's id; anything from another race is ignored.
@@ -418,7 +467,7 @@
       const info = el('div', 'info');
       info.append(el('b', null, r.name));
       const bots = r.bots ? ` · ${r.bots} computer` : '';
-      const goal = r.goal ? ` · to ${r.goal.toLocaleString('en-US')}` : '';
+      const goal = (r.goal ? ` · to ${r.goal.toLocaleString('en-US')}` : '') + (r.theme && r.theme !== 'desert' ? ' · ' + themeName(r.theme) : '');
       info.append(el('span', 'muted small', `${r.code} · ${r.players}/${r.max} players${bots}${goal}${r.phase === 'playing' ? ' · racing' : ''}`));
       const btn = el('button', 'btn small', r.players >= r.max ? 'Full' : 'Join');
       btn.disabled = r.players >= r.max;
@@ -482,6 +531,7 @@
       fillSelect($('#h-max'), Math.max(2, humans), 10, r.settings.maxPlayers);
       $('#h-level').value = r.settings.botLevel;
       fillGoals($('#h-goal'), r.settings.goal || 0);
+      fillThemes($('#h-theme'), r.settings.theme || 'desert');
       $('#h-fill').checked = r.settings.fillBots;
       $('#h-public').checked = r.settings.isPublic;
       $('#btn-addbot').disabled = r.members.length >= r.settings.maxPlayers;
@@ -492,7 +542,7 @@
     const bots = r.members.length - humans + (r.settings.fillBots ? empty : 0);
     $('#l-summary').textContent =
       `${humans} ${humans === 1 ? 'person' : 'people'}` + (bots ? ` + ${bots} computer ${bots === 1 ? 'dino' : 'dinos'}` : '') +
-      ` · ${goalName(r.settings.goal || 0).toLowerCase()} · ${r.settings.botLevel} computer skill` + (r.settings.isPublic ? ' · public' : ' · private — share the code');
+      ` · ${goalName(r.settings.goal || 0).toLowerCase()} · ${themeName(r.settings.theme)} · ${r.settings.botLevel} computer skill` + (r.settings.isPublic ? ' · public' : ' · private — share the code');
   }
 
   // ---------------- race session ----------------
@@ -502,6 +552,8 @@
       this.gameId = o.gameId;
       this.world = new C.World(o.seed, o.goal || 0);
       this.goal = this.world.goal;
+      this.theme = C.themeFor(o.theme, o.seed);
+      this.called = new Set(); // flyers that have already made their sound
       this.firstFinish = null;
       this.clock = o.mode === 'net' ? () => Net.now() : () => Date.now();
       this.startAt = o.startAt;
@@ -619,6 +671,14 @@
         const c = C.boostCharges(d.boostsUsed, w.tick);
         if (c > this.charges) Sound.charge();
         this.charges = c;
+        // The theme's flyer calls out once as it comes into view ahead of you.
+        const my = C.distOf(d, w);
+        for (const o of w.course.obstacles) {
+          if (o.x - my > 1400) break;
+          if (o.type !== 'bird' || this.called.has(o.id)) continue;
+          const ahead = C.obstacleX(o, my) - my;
+          if (ahead < 900 && ahead > 0) { this.called.add(o.id); Sound.flyer(this.theme); }
+        }
       }
     }
 
@@ -736,7 +796,7 @@
       const dist = wdist + this.viewAhead;
       const myDino = this.dino && this.dino.alive ? this.dino : null;
       return {
-        world: this.world, players: [...this.players.values()], countdown, banner, subBanner: sub, hi: this.hi, goal: this.goal,
+        world: this.world, players: [...this.players.values()], countdown, banner, subBanner: sub, hi: this.hi, goal: this.goal, theme: this.theme,
         dist, wdist, night: C.nightAt(dist), speed: myDino ? C.speedOf(myDino, this.world) : this.world.speed,
         boost: this.boostInfo(), hints: controlHints(),
       };
@@ -915,7 +975,8 @@
   };
   const Classic2D = {
     cv: null, raf: 0, y: 0, vy: 0, duck: false, dancing: false, t: 0, last: 0, color: '#3fa34d',
-    party: 0, bits: [], nextBurst: 0, lastB: -1, clock: 0,
+    party: 0, bits: [], nextBurst: 0, lastB: -1, clock: 0, theme: 'desert',
+    setTheme(id) { this.theme = id; },
     open(host, id) {
       this.cv = el('canvas', 'viewer-2d');
       host.append(this.cv);
@@ -959,9 +1020,27 @@
       this.party += ((this.dancing ? 1 : 0) - this.party) * (1 - Math.exp(-3 * dt));
       this.clock += dt;
       const k = this.party;
-      ctx.fillStyle = mixHex('#cfe8f3', '#140c28', k); ctx.fillRect(0, 0, w, ground);
-      ctx.fillStyle = mixHex('#e9dcc0', '#2a2046', k); ctx.fillRect(0, ground, w, h - ground);
-      ctx.fillStyle = mixHex('#8a7350', '#4a3d70', k); ctx.fillRect(0, ground, w, Math.max(2, s * 1.5));
+      // The theme's sky, backdrop and ground, with its ground obstacle napping to one side
+      // and its flyer passing overhead now and then.
+      const TH = R2.themes[this.theme] || R2.themes.desert;
+      const sky = ctx.createLinearGradient(0, 0, 0, ground);
+      sky.addColorStop(0, TH.sky[0]); sky.addColorStop(1, TH.sky[1]);
+      ctx.fillStyle = sky; ctx.fillRect(0, 0, w, ground);
+      const W = w / s, tick = Math.floor(this.clock * 60);
+      ctx.save();
+      ctx.setTransform(s, 0, 0, s, 0, 0);
+      TH.backdrop(ctx, W, ground / s, this.clock * 30, 0);
+      ctx.restore();
+      ctx.fillStyle = TH.ground[0]; ctx.fillRect(0, ground, w, h - ground);
+      ctx.fillStyle = TH.line[0]; ctx.fillRect(0, ground, w, Math.max(2, s * 1.5));
+      ctx.save();
+      ctx.setTransform(s, 0, 0, s, w / 2, 0);
+      TH.ground1(ctx, 58, ground / s, { n: 1, large: true, w: 24, h: 48, v: 4242, id: 1, y: 0 }, 0, tick);
+      const lap = W + 260, fx = W / 2 + 60 - ((this.clock * 70) % lap);
+      TH.flyer(ctx, fx, ground / s, { y: 118, w: 42, h: 24, lvl: 2, id: 3 }, Math.floor(this.clock * 8), 0, tick, 0.5 + 0.5 * Math.sin(this.clock * 3), 0);
+      ctx.restore();
+      // The club: the lights go down.
+      if (k > 0.01) { ctx.fillStyle = '#140c28' + hexA(0.82 * k); ctx.fillRect(0, 0, w, h); }
       // The dance (120 bpm, 16 beats): groove, flip-flip, shimmy, then a big cheer hop.
       if (this.dancing) this.t += dt;
       const beat = this.t / 0.5, b = Math.floor(beat) % 16;
@@ -1059,8 +1138,20 @@
     },
   };
 
+  // The viewer's stage theme: any race theme but the mix, saved per device. It starts on the
+  // theme you last raced in.
+  const viewerThemes = () => C.THEMES.filter((t) => !t.mix);
   const Viewer = {
     isOpen: false, impl: null, beatTimer: 0, beatN: 0, lastFocus: null,
+    theme() {
+      const id = store.get('viewTheme', null) || store.get('theme', 'desert');
+      return viewerThemes().some((t) => t.id === id) ? id : 'desert';
+    },
+    setTheme(id) {
+      store.set('viewTheme', id);
+      for (const b of $('#viewer-themes').children) b.setAttribute('aria-pressed', String(b.dataset.theme === id));
+      if (this.impl && this.impl.setTheme) this.impl.setTheme(id);
+    },
     open() {
       if (this.isOpen) return;
       const id = state.avatar;
@@ -1077,7 +1168,9 @@
       $('#viewer-hint').hidden = !Gfx.is3d;
       document.body.classList.add('viewing');
       if (Gfx.r3) Gfx.r3.setLivePreview(null); // the small preview rests while the viewer is open
+      if (this.impl.setTheme) this.impl.setTheme(this.theme());
       this.impl.open(host, id);
+      this.setTheme(this.theme());
       this.isOpen = true;
       this.setDance(false);
       $('#viewer-close').focus();
@@ -1121,6 +1214,13 @@
       if (f) Sound.beep(f, f, 0.14, 'triangle', 0.04);
     },
     bind() {
+      for (const t of viewerThemes()) {
+        const b = el('button', null, `${t.icon} ${t.name}`);
+        b.type = 'button';
+        b.dataset.theme = t.id;
+        b.onclick = () => this.setTheme(t.id);
+        $('#viewer-themes').append(b);
+      }
       $('#btn-view').onclick = () => this.open();
       $('#avatar-live').addEventListener('click', () => this.open());
       $('#viewer-close').onclick = () => this.close();
@@ -1167,13 +1267,17 @@
     $('#s-level').value = store.get('level', 'normal');
     fillGoals($('#c-goal'), store.get('goal', 0));
     fillGoals($('#s-goal'), store.get('goal', 0));
+    fillThemes($('#c-theme'), store.get('theme', 'desert'));
+    fillThemes($('#s-theme'), store.get('theme', 'desert'));
 
     $('#btn-create').onclick = () => {
       saveName();
       store.set('level', $('#c-level').value);
       store.set('goal', +$('#c-goal').value);
+      store.set('theme', $('#c-theme').value);
       Net.send({
         t: 'create', name: $('#c-name').value, maxPlayers: +$('#c-max').value, botLevel: $('#c-level').value, goal: +$('#c-goal').value,
+        theme: $('#c-theme').value,
         fillBots: $('#c-fill').checked, isPublic: $('#c-public').checked,
       });
     };
@@ -1185,12 +1289,13 @@
       store.set('name', myName());
       store.set('level', $('#s-level').value);
       store.set('goal', +$('#s-goal').value);
+      store.set('theme', $('#s-theme').value);
       const entrants = [{ id: 'me', name: myName(), avatar: state.avatar, bot: false }];
       const names = [...C.BOT_NAMES].sort(() => Math.random() - 0.5);
       // Computer players take the other avatars, so nobody shares one.
       const free = C.AVATARS.filter((a) => a.id !== state.avatar).sort(() => Math.random() - 0.5);
       for (let i = 0; i < bots; i++) entrants.push({ id: 'b' + i, name: '🤖 ' + names[i], avatar: free[i].id, bot: true });
-      startSession({ mode: 'local', gameId: newGameId(), seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value, goal: +$('#s-goal').value });
+      startSession({ mode: 'local', gameId: newGameId(), seed: (Math.random() * 2 ** 32) >>> 0, startAt: Date.now() + 3200, entrants, meId: 'me', botLevel: $('#s-level').value, goal: +$('#s-goal').value, theme: $('#s-theme').value });
       state.lastSolo = bots;
     };
     $('#btn-solo').onclick = () => { Fullscreen.wanted = true; Fullscreen.enter(); solo(+$('#s-bots').value); };
@@ -1211,6 +1316,7 @@
     $('#h-level').onchange = (e) => Net.send({ t: 'settings', botLevel: e.target.value });
     $('#h-fill').onchange = (e) => Net.send({ t: 'settings', fillBots: e.target.checked });
     $('#h-goal').onchange = (e) => Net.send({ t: 'settings', goal: +e.target.value });
+    $('#h-theme').onchange = (e) => Net.send({ t: 'settings', theme: e.target.value });
     $('#h-public').onchange = (e) => Net.send({ t: 'settings', isPublic: e.target.checked });
     $('#btn-addbot').onclick = () => Net.send({ t: 'addBot' });
     $('#btn-rmbot').onclick = () => Net.send({ t: 'removeBot' });

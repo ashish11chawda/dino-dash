@@ -125,6 +125,290 @@
     }
   }
 
+
+  // ---------------------------------------------------------------- race themes
+  // Same hitboxes as the cactus and the bird: a ground obstacle `o.n` units of uw wide and
+  // o.h tall, and a flyer in the box (sx, groundY - o.y - o.h, o.w, o.h), facing left.
+  function ellipse(ctx, x, y, rx, ry, rot = 0) { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot, 0, 7); ctx.fill(); }
+  function closedEye(ctx, x, y, r) {
+    ctx.strokeStyle = '#2a1d10'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(x, y - r * 0.4, r, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke();
+  }
+
+  // Thar: a camel asleep, folded down, hump up, head on the sand, in a little turban.
+  function drawCamel(ctx, sx, g, o, night) {
+    const fur = mix('#c99a5b', '#8f7a86', night), dark = shade(fur, -0.25);
+    const uw = o.large ? 24 : 16;
+    for (let i = 0; i < o.n; i++) {
+      const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 5 : 0);
+      const x = sx + i * (uw + 2), R = uw * 0.5;
+      // A tall rounded body with the hump rising out of it.
+      const bh = h * 0.5, hy = g - bh * 0.7;
+      ctx.fillStyle = fur;
+      rr(ctx, x + 1, g - bh, uw - 1, bh, Math.min(bh, uw) * 0.45);
+      ctx.beginPath(); ctx.ellipse(x + uw * 0.55, hy, uw * 0.42, g - h - hy < 0 ? hy - (g - h) : 1, 0, Math.PI, Math.PI * 2); ctx.fill();
+      // Saddle blanket draped over the body, with a gold edge.
+      ctx.fillStyle = mix('#c62828', '#7a3048', night);
+      rr(ctx, x + uw * 0.2, g - bh - 1, uw * 0.72, bh * 0.55, 2);
+      ctx.fillStyle = '#f4b400';
+      ctx.fillRect(x + uw * 0.2, g - bh * 0.48, uw * 0.72, 1.6);
+      for (let k = 0; k < 3; k++) ctx.fillRect(x + uw * 0.26 + k * uw * 0.26, g - bh * 0.48, 1.4, 3);
+      // Folded legs and the head resting at the front.
+      ctx.fillStyle = dark;
+      ctx.fillRect(x + uw * 0.3, g - 2.5, uw * 0.5, 2.5);
+      // The head, asleep on the sand in front, in a little turban.
+      const hx = x + 2, hr = Math.max(4.5, R * 0.6);
+      ctx.fillStyle = dark; ellipse(ctx, hx + 1, g - hr * 0.8, hr * 0.5, hr * 0.7);
+      ctx.fillStyle = shade(fur, 0.1); ellipse(ctx, hx - 1, g - hr * 0.55, hr, hr * 0.55);
+      closedEye(ctx, hx - 1, g - hr * 0.6, 1.4);
+      ctx.fillStyle = dark; ctx.fillRect(hx - hr * 0.95, g - hr * 0.5, 1.2, 1.2);
+      ctx.fillStyle = '#ff8f1f'; ellipse(ctx, hx, g - hr * 1.05, hr * 0.6, hr * 0.32);
+      ctx.fillStyle = '#e53970'; ellipse(ctx, hx, g - hr * 1.3, hr * 0.38, hr * 0.2);
+    }
+  }
+
+  // Kutch: hand-piled salt heaps that glint.
+  function drawSalt(ctx, sx, g, o, night, tick) {
+    const salt = mix('#ffffff', '#c9d8f2', night), side = mix('#d9dfe4', '#8ea2c8', night);
+    const uw = o.large ? 24 : 16;
+    for (let i = 0; i < o.n; i++) {
+      const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 5 : 0);
+      const x = sx + i * (uw + 2);
+      const heap = (x0, w, hh, c) => {
+        ctx.fillStyle = c;
+        ctx.beginPath(); ctx.moveTo(x0, g);
+        ctx.quadraticCurveTo(x0 + w * 0.18, g - hh * 0.75, x0 + w / 2, g - hh);
+        ctx.quadraticCurveTo(x0 + w * 0.82, g - hh * 0.75, x0 + w, g);
+        ctx.closePath(); ctx.fill();
+      };
+      heap(x, uw, h, salt);
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x + uw / 2, g - h, uw / 2, h); ctx.clip();
+      heap(x, uw, h, side);
+      ctx.restore();
+      heap(x - 1, uw * 0.5, h * 0.32, side);
+      // Sparkles
+      ctx.fillStyle = night > 0.5 ? '#e8f4ff' : '#ffffff';
+      for (let k = 0; k < 3; k++) {
+        if ((tick >> 3) % 3 !== (k + i) % 3) continue;
+        const t = 0.2 + hash(o.v + k * 7 + i) * 0.55, px = x + uw / 2 + (hash(o.v + k) - 0.5) * uw * (1 - t) * 0.8, py = g - h * t;
+        ctx.fillRect(px - 2, py - 0.5, 4, 1); ctx.fillRect(px - 0.5, py - 2, 1, 4);
+      }
+    }
+  }
+
+  // Delhi: striped A-frame barricades with a blinking amber lamp.
+  function drawBarricade(ctx, sx, g, o, night, tick) {
+    const uw = o.large ? 24 : 16;
+    for (let i = 0; i < o.n; i++) {
+      const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 5 : 0);
+      const x = sx + i * (uw + 2), cx = x + uw / 2;
+      ctx.lineCap = 'butt';
+      for (const [col, dash] of [[mix('#f6c216', '#b89540', night), []], ['#1d1d1d', [4, 4]]]) {
+        ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.setLineDash(dash);
+        ctx.beginPath(); ctx.moveTo(x + 2, g); ctx.lineTo(cx, g - h + 2); ctx.lineTo(x + uw - 2, g); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      if (o.large) {
+        for (let k = 0; k < 4; k++) { ctx.fillStyle = k % 2 ? '#ffffff' : '#d63a2f'; ctx.fillRect(x + 3 + k * (uw - 6) / 4, g - h * 0.45, (uw - 6) / 4, 4); }
+      }
+      ctx.fillStyle = '#5d6166'; ctx.fillRect(x, g - 1.5, uw, 1.5);
+      const on = (tick >> 4) % 2 === i % 2;
+      ctx.fillStyle = on ? '#ffb000' : '#7a5a1a';
+      ctx.beginPath(); ctx.arc(cx, g - h + 1, 2.2, 0, 7); ctx.fill();
+      if (on && night > 0.3) { ctx.fillStyle = `rgba(255,190,60,${0.35 * night})`; ctx.beginPath(); ctx.arc(cx, g - h + 1, 7, 0, 7); ctx.fill(); }
+    }
+  }
+
+  // Thar: a peacock, its train streaming out behind.
+  function drawPeacock(ctx, sx, g, o, frame, night) {
+    const blue = mix('#1f5fbf', '#6d8fd8', night), green = mix('#2f8f4a', '#5e9a78', night);
+    const top = g - o.y - o.h, cy = top + o.h / 2;
+    ctx.save();
+    ctx.translate(Math.round(sx), Math.round(cy));
+    // Train
+    ctx.fillStyle = green;
+    ctx.beginPath(); ctx.moveTo(30, -3); ctx.quadraticCurveTo(56, -10, 80, -5); ctx.lineTo(82, 4); ctx.quadraticCurveTo(56, 8, 30, 3); ctx.fill();
+    for (let k = 0; k < 4; k++) {
+      const ex = 46 + k * 10, ey = (k % 2 ? 2 : -2);
+      ctx.fillStyle = '#d4b13a'; ellipse(ctx, ex, ey, 3.2, 2.6);
+      ctx.fillStyle = '#173e9c'; ellipse(ctx, ex, ey, 1.8, 1.5);
+    }
+    // Wing, up or down with the beat.
+    ctx.fillStyle = mix('#b0743a', '#8a6d7a', night);
+    if (frame % 2) tri(ctx, 14, -2, 32, -2, 26, -17); else tri(ctx, 14, 2, 32, 2, 26, 15);
+    // Body, neck and head
+    ctx.fillStyle = blue;
+    ellipse(ctx, 22, 0, 12, 6);
+    ctx.beginPath(); ctx.moveTo(14, -3); ctx.quadraticCurveTo(6, -6, 4, -9); ctx.lineTo(8, -10); ctx.quadraticCurveTo(12, -6, 16, 2); ctx.fill();
+    ellipse(ctx, 5, -10, 3.6, 3.2);
+    ctx.fillStyle = '#d9c7a0'; tri(ctx, 1.8, -10.5, -3, -9.5, 1.8, -8.5);
+    ctx.fillStyle = '#fff'; ctx.fillRect(4, -11, 2.5, 1);
+    ctx.strokeStyle = blue; ctx.lineWidth = 0.8;
+    for (let k = 0; k < 3; k++) { ctx.beginPath(); ctx.moveTo(6, -13); ctx.lineTo(5 + k * 2, -17); ctx.stroke(); ctx.fillStyle = '#1aa3c9'; ctx.beginPath(); ctx.arc(5 + k * 2, -17.5, 1, 0, 7); ctx.fill(); }
+    ctx.restore();
+  }
+
+  // Kutch: a flamingo, neck out ahead, legs trailing, pink and black wings.
+  function drawFlamingo(ctx, sx, g, o, frame, night) {
+    const pink = mix('#ff8fb1', '#c98aa8', night), deep = mix('#f0567f', '#a85a7a', night);
+    const top = g - o.y - o.h, cy = top + o.h / 2;
+    ctx.save();
+    ctx.translate(Math.round(sx), Math.round(cy));
+    ctx.strokeStyle = deep; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(32, 1); ctx.lineTo(56, 3); ctx.moveTo(32, 2.5); ctx.lineTo(55, 5); ctx.stroke();
+    ctx.fillStyle = pink;
+    if (frame % 2) { tri(ctx, 16, -1, 30, -1, 26, -15); ctx.fillStyle = '#1d1d22'; tri(ctx, 23, -10, 28.5, -10, 26, -15); }
+    else { tri(ctx, 16, 1, 30, 1, 25, 14); ctx.fillStyle = '#1d1d22'; tri(ctx, 22.5, 9.5, 28, 9.5, 25, 14); }
+    ctx.fillStyle = pink;
+    ellipse(ctx, 24, 0, 10, 5);
+    ctx.strokeStyle = pink; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(15, -1); ctx.quadraticCurveTo(6, -3, -2, -2); ctx.stroke();
+    ctx.lineCap = 'butt';
+    ellipse(ctx, -3, -2.5, 2.6, 2.3);
+    ctx.fillStyle = '#f2e6d8'; tri(ctx, -5, -3.5, -9, -1, -5, -1);
+    ctx.fillStyle = '#1d1d22'; tri(ctx, -8, -2, -10, 1, -7.5, -0.6);
+    ctx.restore();
+  }
+
+  // Delhi: a fighter jet in a flypast, trailing smoke in one colour of the tricolour.
+  // `lane` counts from the back (top) lane, so the pack reads saffron, white, green, top down.
+  const SMOKE2D = ['255,153,51', '255,255,255', '19,136,8'];
+  function drawJet(ctx, sx, g, o, frame, night, tick, lane = 0) {
+    const top = g - o.y - o.h, cy = Math.round(top + o.h / 2 + Math.sin(tick / 11 + o.id) * 0.8);
+    const smoke = SMOKE2D[lane % 3];
+    ctx.save();
+    ctx.translate(Math.round(sx), cy);
+    const sm = ctx.createLinearGradient(44, 0, 150, 0);
+    sm.addColorStop(0, `rgba(${smoke},0.85)`); sm.addColorStop(1, `rgba(${smoke},0)`);
+    ctx.fillStyle = sm;
+    ctx.beginPath(); ctx.moveTo(44, -2); ctx.quadraticCurveTo(100, -6, 150, -5); ctx.lineTo(150, 7); ctx.quadraticCurveTo(100, 6, 44, 2.5); ctx.fill();
+    const body = mix('#8e9aa6', '#5f6b7c', night), dark = shade(body, -0.25);
+    ctx.fillStyle = dark;
+    tri(ctx, 31, -4, 43, -4, 43, -15); ctx.fillRect(40, -15, 3, 1.5); // tail fin
+    ctx.fillStyle = body;
+    ctx.beginPath(); ctx.moveTo(-4, 0); ctx.quadraticCurveTo(6, -4.5, 14, -4.5); ctx.lineTo(42, -4.5); ctx.lineTo(44, -3); ctx.lineTo(44, 3); ctx.lineTo(14, 4); ctx.quadraticCurveTo(4, 3.5, -4, 0); ctx.fill();
+    ctx.fillStyle = dark;
+    tri(ctx, 15, 1.5, 40, 1.5, 37, 7); // the wing below
+    ctx.fillStyle = mix('#1c3550', '#2b3f66', night); ellipse(ctx, 11, -4.6, 6.5, 2.6);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)'; ellipse(ctx, 9.5, -5.4, 2.6, 0.8);
+    ctx.fillStyle = frame % 2 ? '#ffb347' : '#ff7a1a'; tri(ctx, 44, -2.5, 44, 2.5, 50 + (frame % 2) * 2, 0);
+    ctx.restore();
+  }
+
+  // Backdrops: a far layer of silhouettes, scrolled at a fraction of the speed.
+  function hillsBackdrop(ctx, W, top, D, col) {
+    ctx.fillStyle = col;
+    const hOff = D * 0.35;
+    ctx.beginPath(); ctx.moveTo(0, top);
+    for (let x = 0; x <= W + 20; x += 20) {
+      const wx = (x + hOff) / 90;
+      ctx.lineTo(x, top - 22 - Math.sin(wx) * 10 - Math.sin(wx * 0.37 + 1) * 12);
+    }
+    ctx.lineTo(W + 20, top); ctx.fill();
+  }
+  function tharBackdrop(ctx, W, top, D, night) {
+    // A fort on a far dune now and then, then two layers of smooth dunes.
+    const fOff = D * 0.2, seg = 700;
+    ctx.fillStyle = mix('#d99a48', '#3a2a48', night);
+    for (let k = Math.floor(fOff / seg); k * seg - fOff < W + 200; k++) {
+      if (hash(k * 11 + 2) < 0.5) continue;
+      const x = k * seg - fOff + hash(k) * 300, y = top - 34;
+      ctx.fillRect(x, y - 18, 90, 18);
+      for (let t = 0; t < 4; t++) { ctx.fillRect(x - 4 + t * 30, y - 28, 10, 28); for (let c = 0; c < 3; c++) ctx.fillRect(x - 4 + t * 30 + c * 4, y - 31, 2, 3); }
+      ctx.beginPath(); ctx.arc(x + 50, y - 22, 6, Math.PI, 0); ctx.fill();
+    }
+    for (const [k, col, amp, sp] of [[0.25, mix('#e8b25f', '#4a3555', night), 18, 130], [0.4, mix('#f0c070', '#55405f', night), 10, 80]]) {
+      ctx.fillStyle = col;
+      const off = D * k;
+      ctx.beginPath(); ctx.moveTo(0, top);
+      for (let x = 0; x <= W + 20; x += 10) {
+        const wx = (x + off) / sp;
+        ctx.lineTo(x, top - amp * 0.6 - Math.sin(wx) * amp * 0.6 - Math.sin(wx * 0.43 + 2) * amp * 0.5);
+      }
+      ctx.lineTo(W + 20, top); ctx.fill();
+    }
+  }
+  function kutchBackdrop(ctx, W, top, D, night) {
+    // Flat white desert to the horizon: a black hill far off, bhunga huts and festival tents.
+    const off = D * 0.3, seg = 200;
+    ctx.fillStyle = mix('#8a7767', '#1c2648', night);
+    const hx = ((-D * 0.08) % 1600 + 1600) % 1600 - 300;
+    ctx.beginPath(); ctx.ellipse(hx, top, 160, 22, 0, Math.PI, 0); ctx.fill();
+    for (let k = Math.floor(off / seg); k * seg - off < W + 60; k++) {
+      const r = hash(k * 5 + 1);
+      if (r < 0.15) continue;
+      const x = k * seg - off + hash(k) * 140, y = top;
+      if (r > 0.72) {
+        ctx.fillStyle = mix('#fbf7ef', '#7d8fb8', night);
+        for (let t = 0; t < 3; t++) tri(ctx, x + t * 16, y, x + t * 16 + 7, y - 12, x + t * 16 + 14, y);
+        ctx.fillStyle = '#ff6f3c'; ctx.fillRect(x + 7, y - 16, 4, 2.5);
+      } else {
+        for (let t = 0; t < 1 + (r > 0.45); t++) {
+          const bx = x + t * 22;
+          ctx.fillStyle = mix('#f1e9da', '#8394bd', night); ctx.fillRect(bx, y - 10, 14, 10);
+          ctx.fillStyle = mix('#c0392b', '#5a3a60', night); ctx.fillRect(bx, y - 7, 14, 1.5);
+          ctx.fillStyle = mix('#b48a52', '#4a4060', night); tri(ctx, bx - 3, y - 10, bx + 7, y - 20, bx + 17, y - 10);
+          ctx.fillStyle = mix('#4a3426', '#2a2340', night); ctx.fillRect(bx + 5, y - 6, 4, 6);
+        }
+      }
+    }
+  }
+  function delhiBackdrop(ctx, W, top, D, night) {
+    // Blocks of flats with water tanks, and the odd monument on the skyline.
+    const col = mix('#a99c8c', '#2a2638', night), win = night > 0.5 ? `rgba(255,210,120,${0.7 * night})` : null;
+    const off = D * 0.3, seg = 46;
+    for (let k = Math.floor(off / seg); k * seg - off < W + 60; k++) {
+      const x = k * seg - off, r = hash(k * 7 + 5);
+      ctx.fillStyle = col;
+      if (k % 23 === 0) { // India Gate
+        ctx.fillRect(x, top - 46, 10, 46); ctx.fillRect(x + 24, top - 46, 10, 46);
+        ctx.fillRect(x - 3, top - 54, 40, 9); ctx.fillRect(x + 4, top - 60, 26, 6);
+        continue;
+      }
+      if (k % 23 === 11) { // Qutub Minar
+        let w = 12, y = top;
+        for (const hh of [22, 17, 14, 11, 8]) { ctx.fillRect(x + (12 - w) / 2 + 4, y - hh, w, hh); ctx.fillRect(x + (12 - w) / 2 + 3, y - hh - 1, w + 2, 1.5); y -= hh + 1; w *= 0.82; }
+        continue;
+      }
+      if (r < 0.25) continue;
+      const w = 22 + r * 18, h = 14 + hash(k) * 34;
+      ctx.fillRect(x, top - h, w, h);
+      if (hash(k * 3) > 0.4) { ctx.fillRect(x + w * 0.3, top - h - 5, 6, 5); }
+      if (win) {
+        ctx.fillStyle = win;
+        for (let wy = top - h + 4; wy < top - 4; wy += 7) for (let wx = x + 3; wx < x + w - 4; wx += 6) if (hash(wx * 13 + wy) > 0.55) ctx.fillRect(wx, wy, 2.5, 3);
+      }
+    }
+  }
+
+  const THEMES = {
+    desert: {
+      sky: ['#cfe8f3', '#fbf6e9', '#0f1530', '#2a2f4f'], ground: ['#e9dcc0', '#353a5c'], line: ['#6b5d4a', '#a9adc9'],
+      backdrop: (ctx, W, top, D, night) => hillsBackdrop(ctx, W, top, D, mix('#cfe0c3', '#252a45', night)),
+      ground1: (ctx, sx, g, o, night) => drawCactus(ctx, sx, g, o, night),
+      flyer: (ctx, sx, g, o, frame, night, tick, breath) => drawBird(ctx, sx, g, o, frame, night, breath),
+    },
+    thar: {
+      sky: ['#f7c486', '#ffe6bf', '#1b1233', '#46305a'], ground: ['#f0c47c', '#5a4562'], line: ['#9c6a2c', '#b9a3c9'],
+      backdrop: tharBackdrop,
+      ground1: (ctx, sx, g, o, night) => drawCamel(ctx, sx, g, o, night),
+      flyer: (ctx, sx, g, o, frame, night) => drawPeacock(ctx, sx, g, o, frame, night),
+    },
+    kutch: {
+      sky: ['#a8d8f4', '#f1f8fc', '#0b1636', '#26386a'], ground: ['#f6f7f7', '#a9bde0'], line: ['#aab3ba', '#e1e9f7'], moon: 22,
+      backdrop: kutchBackdrop,
+      ground1: (ctx, sx, g, o, night, tick) => drawSalt(ctx, sx, g, o, night, tick),
+      flyer: (ctx, sx, g, o, frame, night) => drawFlamingo(ctx, sx, g, o, frame, night),
+    },
+    delhi: {
+      sky: ['#bccbd4', '#ead8b8', '#16152b', '#4b3349'], ground: ['#c9bca6', '#3c3842'], line: ['#5d5852', '#a9a3b5'],
+      backdrop: delhiBackdrop,
+      ground1: (ctx, sx, g, o, night, tick) => drawBarricade(ctx, sx, g, o, night, tick),
+      flyer: (ctx, sx, g, o, frame, night, tick, breath, lane) => drawJet(ctx, sx, g, o, frame, night, tick, lane),
+    },
+  };
+
   // Multiplayer lanes: you run in the front lane, everyone else in a lane stepped back
   // (up and a little right), each with the same obstacles. Lanes are only visual: every
   // dino still runs the same course and hitboxes.
@@ -201,12 +485,13 @@
       const WD = view.wdist ?? world.dist; // the shared distance, this frame
       const night = view.night ?? world.night;
       const oy = this.oy || 0;
+      const TH = THEMES[view.theme] || THEMES.desert;
       ctx.setTransform(this.scale, 0, 0, this.scale, 0, oy * this.scale);
       const W = this.w, bottom = (this.h || VIEW_H) - oy;
 
       const sky = ctx.createLinearGradient(0, -oy, 0, GROUND);
-      sky.addColorStop(0, mix('#cfe8f3', '#0f1530', night));
-      sky.addColorStop(1, mix('#fbf6e9', '#2a2f4f', night));
+      sky.addColorStop(0, mix(TH.sky[0], TH.sky[2], night));
+      sky.addColorStop(1, mix(TH.sky[1], TH.sky[3], night));
       ctx.fillStyle = sky; ctx.fillRect(0, -oy, W, bottom + oy);
 
       const multi = view.players.filter((p) => !p.gone).length > 1;
@@ -219,9 +504,12 @@
           if (sx < W) ctx.fillRect(sx, hash(i * 17) * 120 + 6, 1.5, 1.5);
         }
         ctx.fillStyle = `rgba(245,240,215,${night})`;
-        ctx.beginPath(); ctx.arc(sunX, 44, 15, 0, 7); ctx.fill();
-        ctx.fillStyle = mix('#cfe8f3', '#0f1530', night);
-        ctx.beginPath(); ctx.arc(sunX + 7, 39, 13, 0, 7); ctx.fill();
+        if (TH.moon) { ctx.beginPath(); ctx.arc(sunX, 50, TH.moon, 0, 7); ctx.fill(); } // a full moon over the Rann
+        else {
+          ctx.beginPath(); ctx.arc(sunX, 44, 15, 0, 7); ctx.fill();
+          ctx.fillStyle = mix(TH.sky[0], TH.sky[2], night);
+          ctx.beginPath(); ctx.arc(sunX + 7, 39, 13, 0, 7); ctx.fill();
+        }
       } else {
         ctx.fillStyle = 'rgba(255,214,102,0.9)';
         ctx.beginPath(); ctx.arc(sunX, 44, 16, 0, 7); ctx.fill();
@@ -238,18 +526,11 @@
 
       const L = laneLayout(view.players.filter((p) => !p.gone), oy);
 
-      // Distant hills
-      ctx.fillStyle = mix('#cfe0c3', '#252a45', night);
-      const hOff = D * 0.35;
-      ctx.beginPath(); ctx.moveTo(0, L.top);
-      for (let x = 0; x <= W + 20; x += 20) {
-        const wx = (x + hOff) / 90;
-        ctx.lineTo(x, L.top - 22 - Math.sin(wx) * 10 - Math.sin(wx * 0.37 + 1) * 12);
-      }
-      ctx.lineTo(W + 20, L.top); ctx.fill();
+      // The theme's far backdrop: hills, dunes, huts or a skyline.
+      TH.backdrop(ctx, W, L.top, D, night);
 
       // Ground, with a stripe per lane
-      const groundCol = mix('#e9dcc0', '#353a5c', night), lineCol = mix('#6b5d4a', '#a9adc9', night);
+      const groundCol = mix(TH.ground[0], TH.ground[1], night), lineCol = mix(TH.line[0], TH.line[1], night);
       ctx.fillStyle = groundCol; ctx.fillRect(0, L.top, W, bottom - L.top);
       for (const ln of L.lanes) {
         if (ln.i % 2 === 1) { ctx.fillStyle = shade(groundCol, night > 0.5 ? 0.06 : -0.035); ctx.fillRect(0, ln.g, W, L.step); }
@@ -288,9 +569,9 @@
             // Fire comes in bursts and dies down as it nears this lane's dino.
             const cyc = (world.tick / 100 + hash(o.id)) % 1;
             const near = Math.max(0, Math.min(1, (sx - (C.DINO_X + dx + (laneDist - D)) - 220) / 120));
-            drawBird(ctx, sx, g, o, frame, night, cyc < 0.5 ? Math.min(1, Math.sin(Math.PI * cyc / 0.5) * 1.6) * near : 0);
+            TH.flyer(ctx, sx, g, o, frame, night, world.tick, cyc < 0.5 ? Math.min(1, Math.sin(Math.PI * cyc / 0.5) * 1.6) * near : 0, L.lanes.length - 1 - k);
           }
-          else drawCactus(ctx, sx, g, o, night);
+          else TH.ground1(ctx, sx, g, o, night, world.tick);
         }
         // Each dino sits at its own distance; a crashed one stays where it fell and drifts left.
         let x = C.DINO_X + dx + (WD + (p.ahead || 0) - D), alpha = 1;
@@ -437,5 +718,5 @@
   }
 
   // Classic 2D graphics. DinoRender is kept for scripts/og-src.html.
-  window.DinoRender2D = window.DinoRender = { Renderer, drawDino, shade, VIEW_H };
+  window.DinoRender2D = window.DinoRender = { Renderer, drawDino, shade, mix, VIEW_H, themes: THEMES };
 })();

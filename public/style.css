@@ -256,6 +256,9 @@ body.viewing { overflow: hidden; }
 .viewer-gl, .viewer-2d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
 .viewer-gl:active { cursor: grabbing; }
 .viewer-2d { cursor: default; }
+.viewer-themes { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; padding: 12px 14px 0; }
+.viewer-themes button { font: inherit; font-size: .8rem; padding: 6px 12px; border-radius: 999px; border: 2px solid rgba(255,255,255,.25); background: rgba(255,255,255,.08); color: #fff; cursor: pointer; }
+.viewer-themes button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 .viewer-controls { display: flex; gap: 14px; padding: 14px max(14px, env(safe-area-inset-left)) 4px; justify-content: center; }
 .viewer-controls .btn { flex: 1; max-width: 220px; min-height: 64px; font-size: .9rem; touch-action: none; user-select: none; -webkit-user-select: none; }
 .viewer-controls .btn.on { background: var(--accent); color: var(--accent-ink); transform: translateY(3px); }

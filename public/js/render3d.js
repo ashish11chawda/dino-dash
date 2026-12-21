@@ -7,6 +7,7 @@
 // lane (with an arm in each lane to jump over), and a bird is one giant dragon flying
 // head-first at the pack, its wings spread across every lane at that height.
 import * as T from '/vendor/three-bundle.js';
+import { makeThemes } from '/js/themes3d.js';
 
 const C = window.DinoCore;
 
@@ -728,6 +729,7 @@ function placeholderDino(hex) {
 // ---------------------------------------------------------------- the race scene
 const DAY = { sky: '#8fcdee', horizon: '#f6e3c0', ground: '#e6cb94', track: '#d9b97f', hemi: 1.15, sun: 2.6, sunCol: '#fff1d6' };
 const NIGHT = { sky: '#131938', horizon: '#2c3260', ground: '#46476c', track: '#3b3c60', hemi: 0.45, sun: 0.8, sunCol: '#9fb0ff' };
+const THEMES = makeThemes({ DAY, NIGHT, MAT, makeSleepingCactus, makeDragon, mesaGroup, uprightCactus, sleepyFace });
 
 class Renderer {
   constructor(canvas, hudCanvas) {
@@ -777,15 +779,8 @@ class Renderer {
     this.pebbles.receiveShadow = true;
     s.add(this.pebbles);
 
-    const postGeo = T.mergeGeometries([new T.CylinderGeometry(1.4, 1.6, 16, 8).translate(0, 8, 0)]);
-    this.posts = new T.InstancedMesh(postGeo, MAT.post, 24);
-    this.postTops = new T.InstancedMesh(new T.SphereGeometry(2.6, 10, 8).translate(0, 17, 0), MAT.postTop, 24);
-    for (const m of [this.posts, this.postTops]) { m.frustumCulled = false; m.castShadow = true; s.add(m); }
-
     this.mesas = [];
-    for (let i = 0; i < 16; i++) { const m = mesaGroup(i % 8); this.mesas.push(m); s.add(m); }
     this.decor = [];
-    for (let i = 0; i < 10; i++) { const m = uprightCactus(i * 13 + 5); this.decor.push(m); s.add(m); }
     this.clouds = [];
     for (let i = 0; i < 12; i++) { const m = cloud(i * 7 + 1); this.clouds.push(m); s.add(m); }
 
@@ -804,6 +799,38 @@ class Renderer {
     this.stars = new T.Points(sg, this.starMat);
     s.add(this.stars);
     this.tmp = new T.Object3D();
+    this.setTheme('desert');
+  }
+
+  // Swap the scenery, markers, palette and obstacle builders for a race theme.
+  setTheme(id) {
+    const th = THEMES[id] || THEMES.desert;
+    if (th === this.theme) return;
+    this.theme = th;
+    this.themeId = THEMES[id] ? id : 'desert';
+    const s = this.scene;
+    for (const m of this.obs.values()) { s.remove(m); disposeTree(m); }
+    this.obs.clear();
+    for (const m of [...this.mesas, ...this.decor]) { s.remove(m); disposeTree(m); }
+    this.mesas = [];
+    for (let i = 0; i < 16; i++) { const m = th.far(i % 8); this.mesas.push(m); s.add(m); }
+    this.decor = [];
+    for (let i = 0; i < 10; i++) { const m = th.mid(i * 13 + 5); this.decor.push(m); s.add(m); }
+    if (this.posts) { s.remove(this.posts, this.postTops); this.posts.geometry.dispose(); this.postTops.geometry.dispose(); }
+    const p = th.post;
+    this.posts = new T.InstancedMesh(p.geo(), p.mat, 24);
+    this.postTops = new T.InstancedMesh(new T.SphereGeometry(p.topR || 2.6, 10, 8).translate(p.topX || 0, p.topY, 0), p.topMat, 24);
+    for (const m of [this.posts, this.postTops]) { m.frustumCulled = false; m.castShadow = true; m.count = 0; s.add(m); }
+    MAT.pebble.color.set(th.pebble);
+    cloudMat.color.set(th.cloudCol);
+    this.moonDisc.scale.setScalar(th.moon);
+    if (this.groundMat.map) { this.groundMat.map.dispose(); this.groundMat.map = null; }
+    if (th.groundTex) {
+      const t = th.groundTex();
+      t.repeat.set(10000 / th.groundTile, 5000 / th.groundTile);
+      this.groundMat.map = t;
+    }
+    this.groundMat.needsUpdate = true;
   }
 
   resize() {
@@ -862,6 +889,7 @@ class Renderer {
     const now = performance.now();
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
+    if (view.theme && view.theme !== this.themeId) this.setTheme(view.theme);
     if (view.world !== this.world || view.players.some((p) => !this.actors.has(p.id))) this.reset(view);
     const world = view.world;
     // The camera sits at your own distance, which runs ahead of world.dist once you've boosted.
@@ -871,6 +899,8 @@ class Renderer {
     const back = -(this.lanes - 1) * this.gap;
 
     this.paintSky(night);
+    if (this.theme.update) this.theme.update(now, night);
+    if (this.groundMat.map) this.groundMat.map.offset.x = (W / this.theme.groundTile) % 1;
 
     const me = view.players.find((p) => p.me) || view.players[0];
     for (const p of view.players) {
@@ -896,14 +926,15 @@ class Renderer {
       seen.add(o.id);
       let m = this.obs.get(o.id);
       if (!m) {
-        m = o.type === 'bird' ? makeDragon(o, this.lanes, this.gap) : makeSleepingCactus(o, this.lanes, this.gap);
+        m = o.type === 'bird' ? this.theme.flyer(o, this.lanes, this.gap) : this.theme.ground(o, this.lanes, this.gap);
         this.obs.set(o.id, m);
         this.scene.add(m);
       }
       m.position.x = sx;
       m.position.y = o.type === 'bird' ? o.y : 0;
       if (m.userData.dragon) animateDragon(m.userData.dragon, now, o.id, sx);
-      else if (sx > -60 && sx < 1100) this.zzz.push({ x: sx + o.w / 2, y: (o.large ? 24 : 16) * 1.9, z: m.userData.faceZ, id: o.id });
+      else if (m.userData.animate) m.userData.animate(now, sx);
+      else if (m.userData.faceZ != null && sx > -60 && sx < 1100) this.zzz.push({ x: sx + o.w / 2, y: m.userData.faceY ?? (o.large ? 24 : 16) * 1.9, z: m.userData.faceZ, id: o.id });
     }
     for (const [id, m] of this.obs) if (!seen.has(id)) { this.scene.remove(m); disposeTree(m); this.obs.delete(id); }
 
@@ -915,6 +946,7 @@ class Renderer {
 
   paintSky(night) {
     const s = this.scene;
+    const DAY = this.theme.day, NIGHT = this.theme.night;
     s.background.set(DAY.sky).lerp(col(NIGHT.sky), night);
     s.fog.color.set(DAY.horizon).lerp(col(NIGHT.horizon), night);
     this.hemi.color.set(DAY.sky).lerp(col(NIGHT.sky).offsetHSL(0, 0, 0.25), night);
@@ -976,7 +1008,7 @@ class Renderer {
     // Clouds drift a little slower than the ground.
     this.clouds.forEach((m, i) => {
       const segC = 420, off = W * 0.6, k = Math.floor((off - 1200) / segC) + i;
-      m.visible = hash(k * 7 + 3) > 0.4;
+      m.visible = hash(k * 7 + 3) > this.theme.clouds;
       m.position.set(k * segC - off + hash(k) * 200, 320 + hash(k * 5) * 260, back - 800 - hash(k * 13) * 600);
     });
   }
@@ -1372,6 +1404,7 @@ const disco = {
   // Blend the lighting between day (k = 0) and club (k = 1).
   apply(k) {
     const L = this.lights, s = this.scene;
+    const DAY = (showroom.th || THEMES.desert).day; // the stage's theme, by day
     s.background.copy(_c1.set(DAY.sky).lerp(_c2.set(CLUB.sky), k));
     s.fog.color.copy(_c1.set(DAY.horizon).lerp(_c2.set(CLUB.fog), k));
     L.hemi.intensity = lerp(DAY.hemi, CLUB.hemi, k);
@@ -1469,29 +1502,18 @@ const showroom = {
     s.add(rim);
     disco.build(s, { hemi, sun, rim });
 
-    const ground = mesh(new T.CircleGeometry(3000, 48), std(DAY.ground, { roughness: 1 }));
+    const ground = (this.ground = mesh(new T.CircleGeometry(3000, 48), std(DAY.ground, { roughness: 1 })));
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
-    const stage = mesh(new T.CylinderGeometry(STAGE_R, STAGE_R + 4, 4, 48), std(DAY.track, { roughness: 1 }), 0, 2, 0);
+    const stage = (this.stage = mesh(new T.CylinderGeometry(STAGE_R, STAGE_R + 4, 4, 48), std(DAY.track, { roughness: 1 }), 0, 2, 0));
     stage.receiveShadow = true;
     const rimRing = mesh(new T.TorusGeometry(STAGE_R + 2, 2.2, 8, 64), MAT.post, 0, 4, 0);
     rimRing.rotation.x = Math.PI / 2;
     s.add(ground, stage, shadowed(rimRing));
-    // A ring of scenery around the stage, so turning the dino shows a little desert.
-    for (let i = 0; i < 9; i++) {
-      const a = (i / 9) * Math.PI * 2 + hash(i) * 0.4;
-      const m = mesaGroup(i);
-      const d = 900 + hash(i * 3) * 700;
-      m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d);
-      s.add(m);
-    }
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2 + hash(i * 5) * 0.5;
-      const m = uprightCactus(i * 13 + 5);
-      const d = 200 + hash(i * 7) * 260;
-      m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d);
-      s.add(m);
-    }
+    this.lights = { hemi, sun };
+    // The theme's scenery, props and flyer live here; setTheme() swaps them.
+    this.themed = new T.Group();
+    s.add(this.themed);
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2;
       const m = cloud(i * 7 + 1);
@@ -1504,6 +1526,65 @@ const showroom = {
     this.holder.position.y = 4;
     s.add(this.holder);
     this.camera = new T.PerspectiveCamera(32, 1, 5, 6000);
+    this.setTheme(this.themeId || 'desert');
+  },
+
+  // Dress the stage in a race theme: its colours, a ring of its scenery, its ground obstacle
+  // napping beside the stage and its flyer circling overhead.
+  setTheme(id) {
+    this.themeId = THEMES[id] ? id : 'desert';
+    if (!this.scene) return; // built on first open, with this theme
+    const th = THEMES[this.themeId];
+    if (th === this.th) return;
+    this.th = th;
+    const g = this.themed;
+    for (const c of [...g.children]) { g.remove(c); disposeTree(c); }
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + hash(i) * 0.4;
+      const m = th.far(i);
+      const d = 900 + hash(i * 3) * 700;
+      m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d);
+      m.lookAt(0, 0, 0);
+      g.add(m);
+    }
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + hash(i * 5) * 0.5;
+      const m = th.mid(i * 13 + 5);
+      const d = 200 + hash(i * 7) * 260;
+      m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d);
+      g.add(m);
+    }
+    // Beyond the camera's orbit, so it never blocks the view of your dino.
+    // Two of them, on opposite sides, so one is in view whichever way you turn.
+    for (const [x, z, ry] of [[-120, -300, 0.75], [200, 250, -2.2]]) {
+      const prop = th.ground({ type: 'cactus', x: 0, y: 0, w: 50, h: 48, n: 2, large: true, v: 4242 + x, id: 1 }, 1, 40);
+      prop.position.set(x, 0, z);
+      prop.rotation.y = ry;
+      prop.scale.setScalar(1.6);
+      g.add(prop);
+    }
+    const fly = th.flyer({ type: 'bird', x: 0, y: 0, w: 42, h: 24, lvl: 2, id: 7 }, 1, 40);
+    fly.position.set(300, 0, 0);
+    fly.rotation.y = -Math.PI / 2; // nose along its path round the stage
+    this.flyer = fly;
+    this.orbit = new T.Group();
+    this.orbit.position.y = 70;
+    this.orbit.add(fly);
+    g.add(this.orbit);
+    // Colours, and the ground's texture where the theme has one.
+    this.ground.material.color.set(th.day.ground);
+    this.stage.material.color.set(th.day.track);
+    if (this.ground.material.map) { this.ground.material.map.dispose(); this.ground.material.map = null; }
+    if (th.groundTex) {
+      const t = th.groundTex();
+      t.repeat.set(6000 / th.groundTile, 6000 / th.groundTile);
+      this.ground.material.map = t;
+    }
+    this.ground.material.needsUpdate = true;
+    this.lights.hemi.color.set(th.day.sky);
+    this.lights.hemi.groundColor.set(th.day.ground);
+    this.lights.sun.color.set(th.day.sunCol);
+    disco.apply(disco.k);
   },
 
   // host: an element the viewer's own canvas is put in (it fills it).
@@ -1640,6 +1721,15 @@ const showroom = {
     cam.position.set(Math.sin(this.yaw) * r, ty + r * 0.22, Math.cos(this.yaw) * r);
     cam.lookAt(0, ty, 0);
     cam.updateProjectionMatrix();
+    // The theme's flyer circles the stage.
+    if (this.orbit) {
+      this.orbit.rotation.y += dt * 0.5;
+      this.orbit.position.y = 70 + Math.sin(now / 1300) * 8;
+      const f = this.flyer;
+      if (f.userData.dragon) animateDragon(f.userData.dragon, now, 7, 600);
+      else if (f.userData.animate) f.userData.animate(now, 600);
+    }
+    if (this.th && this.th.update) this.th.update(now, 0);
     disco.update(dt, this.dancing, cam, this.danceT / BEAT);
     this.gl.render(this.scene, cam);
   },
@@ -1670,6 +1760,7 @@ window.DinoRender3D = {
     jump: () => showroom.jump(),
     setDuck: (on) => showroom.setDuck(on),
     setDance: (on) => showroom.setDance(on),
+    setTheme: (id) => showroom.setTheme(id),
   },
 };
 loadAssets();

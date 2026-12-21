@@ -168,7 +168,7 @@ function claimAvatar(room, m, id) {
 function roomView(room) {
   return {
     t: 'room', code: room.code, name: room.name, hostId: room.hostId, phase: room.phase,
-    settings: { maxPlayers: room.maxPlayers, isPublic: room.isPublic, botLevel: room.botLevel, fillBots: room.fillBots, goal: room.goal },
+    settings: { maxPlayers: room.maxPlayers, isPublic: room.isPublic, botLevel: room.botLevel, fillBots: room.fillBots, goal: room.goal, theme: room.theme },
     members: members(room).map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, color: m.color, bot: !!m.bot, wins: room.wins.get(m.id) || 0 })),
   };
 }
@@ -182,7 +182,7 @@ const pushRoom = (room) => broadcast(room, roomView(room));
 function publicRooms() {
   return [...rooms.values()]
     .filter((r) => r.isPublic)
-    .map((r) => ({ code: r.code, name: r.name, players: humans(r).length, bots: r.members.size - humans(r).length, max: r.maxPlayers, phase: r.phase, goal: r.goal }))
+    .map((r) => ({ code: r.code, name: r.name, players: humans(r).length, bots: r.members.size - humans(r).length, max: r.maxPlayers, phase: r.phase, goal: r.goal, theme: r.theme }))
     .slice(0, 30);
 }
 
@@ -232,7 +232,7 @@ function startGame(room) {
   // Every race gets its own id, even in the same room. Boost charges and every in-race
   // message are tied to it, so nothing carries over from (or replays into) another race.
   const game = {
-    id: crypto.randomUUID(), seed, startAt, world, goal: world.goal, firstFinish: null,
+    id: crypto.randomUUID(), seed, startAt, world, goal: world.goal, theme: room.theme, firstFinish: null,
     humans: new Map(), bots: new Map(), entrants: new Map(), timer: null, over: false,
   };
   let i = 0;
@@ -251,7 +251,7 @@ function startGame(room) {
 function startMsg(room) {
   const g = room.game;
   return {
-    t: 'start', g: g.id, seed: g.seed, startAt: g.startAt, botLevel: room.botLevel, goal: g.goal,
+    t: 'start', g: g.id, seed: g.seed, startAt: g.startAt, botLevel: room.botLevel, goal: g.goal, theme: g.theme,
     entrants: members(room).filter((m) => g.humans.has(m.id) || g.bots.has(m.id))
       .map((m) => ({ id: m.id, name: m.name, avatar: m.avatar, color: m.color, bot: !!m.bot })),
   };
@@ -448,6 +448,7 @@ function handle(client, m) {
         maxPlayers: clamp(m.maxPlayers ?? 4, MIN_PLAYERS, MAX_PLAYERS), isPublic: !!m.isPublic,
         botLevel: C.BOT_LEVELS[m.botLevel] ? m.botLevel : 'normal', fillBots: m.fillBots !== false,
         goal: C.isGoal(+m.goal) ? +m.goal : 0,
+        theme: C.isTheme(m.theme) ? m.theme : 'desert',
         members: new Map(), wins: new Map(), phase: 'lobby', game: null,
       };
       rooms.set(r.code, r);
@@ -476,6 +477,7 @@ function handle(client, m) {
       if (m.fillBots != null) room.fillBots = !!m.fillBots;
       if (m.botLevel && C.BOT_LEVELS[m.botLevel]) room.botLevel = m.botLevel;
       if (m.goal != null) room.goal = C.isGoal(+m.goal) ? +m.goal : 0;
+      if (m.theme != null && C.isTheme(m.theme)) room.theme = m.theme;
       return pushRoom(room);
     }
     case 'addBot': if (isHost && room.phase === 'lobby' && addBot(room)) pushRoom(room); return;
