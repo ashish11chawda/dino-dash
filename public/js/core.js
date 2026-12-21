@@ -41,6 +41,27 @@
   const RACE_GOALS = [3000, 5000, 10000];
   const isGoal = (g) => RACE_GOALS.includes(g);
 
+  // Themes only change the look (and a few sounds): every theme has the same course, the
+  // same hitboxes and the same two obstacle kinds, a ground one to jump and a flyer.
+  // The host picks one for the room; 'india' picks one of the Indian themes from the race seed,
+  // so everyone in the race sees the same one.
+  const THEMES = [
+    { id: 'desert', name: 'Desert', icon: '🌵', ground: 'sleepy saguaro', flyer: 'dragon' },
+    { id: 'thar', name: 'Thar', icon: '🐪', ground: 'sleepy camel', flyer: 'peacock' },
+    { id: 'kutch', name: 'Rann of Kutch', icon: '🦩', ground: 'salt heaps', flyer: 'flamingos' },
+    { id: 'delhi', name: 'Delhi', icon: '✈️', ground: 'barricades', flyer: 'fighter jets' },
+    { id: 'india', name: 'India mix', icon: '🇮🇳', mix: ['thar', 'kutch', 'delhi'] },
+  ];
+  const THEME_BY_ID = Object.fromEntries(THEMES.map((t) => [t.id, t]));
+  const isTheme = (id) => Object.prototype.hasOwnProperty.call(THEME_BY_ID, id);
+  const themeOf = (id) => THEME_BY_ID[id] || THEMES[0];
+  // The theme a race is drawn in: the room's theme, with a mix resolved by the race seed.
+  function themeFor(id, seed) {
+    const t = themeOf(id);
+    if (!t.mix) return t.id;
+    return t.mix[Math.floor(mulberry32((seed >>> 0) ^ 0x7e3a91c5)() * t.mix.length)];
+  }
+
   // Ten avatars, one per seat (rooms hold up to 10), so no two players in a room ever share one.
   // `model` is a CC0 Quaternius dinosaur in /models; `color` tints it and marks the player in the UI.
   const AVATARS = [
@@ -331,5 +352,6 @@
     newDino, stepDino, isDucking, onGround, collides, obstacleX, BIRD_FLY,
     BOOST_TICKS, BOOST_EARN_TICKS, BOOST_MULT, distOf, isBoosting, boostCharges, boostExtra, canBoost, speedOf,
     STUN_TICKS, GHOST_TICKS, RACE_GOALS, placeRanking, isGoal, isStunned, isGhost, stunLoss, crash,
+    THEMES, isTheme, themeOf, themeFor,
   };
 });
