@@ -382,6 +382,279 @@
     }
   }
 
+  // Kerala: a felled palm stump in each unit, ringed bark, a pale cut top, coconuts at its foot.
+  function drawStump(ctx, sx, g, o, night) {
+    const uw = o.large ? 24 : 16;
+    const bark = mix('#7a5a3a', '#4a3e4a', night), cut = mix('#d9b77e', '#8a7a8a', night);
+    for (let i = 0; i < o.n; i++) {
+      const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 4 : 0);
+      const x = Math.round(sx + i * (uw + 2)), w = uw * 0.72, cx = x + uw / 2;
+      ctx.fillStyle = bark;
+      ctx.beginPath(); ctx.moveTo(cx - w / 2, g); ctx.lineTo(cx - w * 0.42, g - h); ctx.lineTo(cx + w * 0.42, g - h); ctx.lineTo(cx + w / 2, g); ctx.fill();
+      ctx.fillStyle = shade(bark, -0.22);
+      for (let y = g - 4; y > g - h + 2; y -= 4) ctx.fillRect(cx - w * 0.46, y, w * 0.92, 1);
+      ctx.fillStyle = cut; ellipse(ctx, cx, g - h, w * 0.42, 1.8);
+      ctx.fillStyle = shade(cut, -0.2); ellipse(ctx, cx, g - h, w * 0.18, 0.8);
+      ctx.fillStyle = mix('#6b8f2a', '#3e4a40', night); ellipse(ctx, x + 1, g - 3, 3.2, 3);
+      ctx.fillStyle = mix('#6e4a2a', '#3a3040', night); ellipse(ctx, x + uw - 1, g - 2.6, 2.8, 2.6);
+    }
+  }
+  // Kerala: a kingfisher, electric blue with a chestnut head and a big red beak.
+  function drawKingfisher(ctx, sx, g, o, frame, night) {
+    const blue = mix('#1f8fd6', '#4a6fb0', night), brown = mix('#7a3214', '#5a3a4a', night);
+    const top = g - o.y - o.h, cy = top + o.h / 2;
+    ctx.save();
+    ctx.translate(Math.round(sx), Math.round(cy));
+    ctx.fillStyle = blue; tri(ctx, 30, -2, 42, -4, 42, 3);
+    ctx.fillStyle = shade(blue, -0.3);
+    if (frame % 2) tri(ctx, 14, -2, 32, -2, 26, -16); else tri(ctx, 14, 2, 32, 2, 25, 15);
+    ctx.fillStyle = blue; ellipse(ctx, 22, 0, 11, 6);
+    ctx.fillStyle = brown; ellipse(ctx, 22, 3, 9, 3); ellipse(ctx, 8, -2, 6, 5.5);
+    ctx.fillStyle = '#fff'; ellipse(ctx, 6, 1.5, 3, 2.4);
+    ctx.fillStyle = mix('#e2321c', '#a04050', night); tri(ctx, 3, -4, -12, -1, 3, 0);
+    ctx.fillStyle = '#111'; ctx.fillRect(6, -4, 1.6, 1.6);
+    ctx.restore();
+  }
+
+  // Ladakh: a cairn of flat stones in each unit (the top one a white mani stone) with
+  // prayer flags strung from it.
+  const FLAGS = ['#1e5bd8', '#f5f5f5', '#d62828', '#2a9d4b', '#f6c90e'];
+  function drawCairn(ctx, sx, g, o, night, tick) {
+    const uw = o.large ? 24 : 16;
+    const st = [mix('#8d8a84', '#555268', night), mix('#a7a196', '#66637a', night)];
+    let prev = null;
+    for (let i = 0; i < o.n; i++) {
+      const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 4 : 0);
+      const x = Math.round(sx + i * (uw + 2)), cx = x + uw / 2;
+      const n = o.large ? 7 : 5, th = h / n;
+      for (let k = 0; k < n; k++) {
+        const w = uw * (1 - k / n * 0.5);
+        ctx.fillStyle = k === n - 1 ? mix('#f2eee6', '#a9a7c0', night) : st[k % 2];
+        ellipse(ctx, cx + (hash(o.v + k) - 0.5) * 2, g - th * (k + 0.5), w / 2, th * 0.58);
+      }
+      if (prev) {
+        const p = prev, q = { x: cx, y: g - h };
+        ctx.strokeStyle = mix('#3a3a3a', '#8a88a0', night); ctx.lineWidth = 0.6;
+        const my = Math.max(p.y, q.y) + 6;
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.quadraticCurveTo((p.x + q.x) / 2, my, q.x, q.y); ctx.stroke();
+      }
+      // A string of flags down to the ground behind the cairn.
+      const fx0 = cx, fy0 = g - h, fx1 = x + uw + 10, fy1 = g;
+      ctx.strokeStyle = mix('#3a3a3a', '#8a88a0', night); ctx.lineWidth = 0.6;
+      ctx.beginPath(); ctx.moveTo(fx0, fy0); ctx.quadraticCurveTo(fx1 - 2, fy0 + 4, fx1, fy1); ctx.stroke();
+      for (let f = 1; f < 5; f++) {
+        const t = f / 5, fx = fx0 + (fx1 - fx0) * t, fy = fy0 + (fy1 - fy0) * t * t * 0.9 + 2;
+        ctx.fillStyle = mix(FLAGS[(f + i) % 5], '#55536a', night * 0.6);
+        ctx.fillRect(fx - 1, fy, 3, 3.6 + Math.sin(tick / 6 + f) * 0.5);
+      }
+      prev = { x: cx, y: g - h };
+    }
+  }
+  // Ladakh: a golden eagle, broad wings with splayed fingertip feathers.
+  function drawEagle(ctx, sx, g, o, frame, night) {
+    const dark = mix('#3b2a1c', '#3a3448', night), mid = mix('#6b4a2c', '#4e4458', night), gold = mix('#c9952f', '#7a7080', night);
+    const top = g - o.y - o.h, cy = top + o.h / 2;
+    ctx.save();
+    ctx.translate(Math.round(sx), Math.round(cy));
+    ctx.fillStyle = dark; tri(ctx, 32, -3, 46, -6, 46, 5);
+    const up = frame % 2 ? -1 : 1;
+    ctx.fillStyle = mid;
+    ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(34, 0); ctx.lineTo(30, up * 12); ctx.lineTo(14, up * 13); ctx.fill();
+    ctx.fillStyle = dark;
+    for (let k = 0; k < 4; k++) tri(ctx, 15 + k * 4, up * 12, 19 + k * 4, up * 12, 16 + k * 4, up * (17 + (k % 2) * 2));
+    ctx.fillStyle = dark; ellipse(ctx, 24, 0, 13, 5.5);
+    ctx.fillStyle = gold; ellipse(ctx, 8, -1.5, 5, 4.5);
+    ctx.fillStyle = mix('#f2c230', '#a09080', night); tri(ctx, 4, -2.5, -2, -0.5, 4, 1);
+    ctx.fillStyle = '#111'; tri(ctx, -2, -0.5, 0, 1.5, 1, 0); ctx.fillRect(6, -3, 1.5, 1.5);
+    ctx.restore();
+  }
+
+  // Mumbai: a dabbawala handcart in each unit: a stack of crates, two steel tiffins on top.
+  function drawDabba(ctx, sx, g, o, night) {
+    const uw = o.large ? 24 : 16;
+    const wood = mix('#b98a52', '#5e5066', night), dark = shade(wood, -0.35), steel = mix('#d9dee2', '#8a8ea8', night);
+    for (let i = 0; i < o.n; i++) {
+      const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 4 : 0);
+      const x = Math.round(sx + i * (uw + 2));
+      const bed = 6, topY = g - h + 6, nc = o.large ? 3 : 2, ch = (g - bed - topY) / nc;
+      ctx.fillStyle = mix('#222', '#111', night); ctx.beginPath(); ctx.arc(x + uw / 2, g - 3.5, 3.5, 0, 7); ctx.fill();
+      ctx.fillStyle = dark; ctx.fillRect(x - 1, g - bed - 1.5, uw + 2, 2);
+      for (let k = 0; k < nc; k++) {
+        const y = g - bed - ch * (k + 1) - 1.5;
+        ctx.fillStyle = wood; ctx.fillRect(x + 1, y + 0.5, uw - 2, ch - 0.8);
+        ctx.fillStyle = dark; ctx.fillRect(x + 1, y + ch / 2, uw - 2, 0.8); ctx.fillRect(x + 1, y + 0.5, 1.2, ch - 0.8); ctx.fillRect(x + uw - 2.2, y + 0.5, 1.2, ch - 0.8);
+      }
+      for (const tx of [x + uw * 0.28, x + uw * 0.72]) {
+        ctx.fillStyle = steel; rr(ctx, tx - 3.2, topY - 0.5, 6.4, 6, 1.5);
+        ctx.fillStyle = shade(steel, -0.25); ctx.fillRect(tx - 3.2, topY + 2.4, 6.4, 0.7);
+        ctx.fillStyle = steel; ctx.beginPath(); ctx.arc(tx, topY - 1, 1, 0, 7); ctx.fill();
+      }
+    }
+  }
+  // Mumbai: a seagull, white with grey wings and black tips.
+  function drawGull(ctx, sx, g, o, frame, night) {
+    const white = mix('#f7f7f5', '#b7b9cc', night), grey = mix('#a3acb5', '#6d7088', night);
+    const top = g - o.y - o.h, cy = top + o.h / 2;
+    ctx.save();
+    ctx.translate(Math.round(sx), Math.round(cy));
+    ctx.fillStyle = white; tri(ctx, 28, -2, 38, -3, 38, 2);
+    ctx.fillStyle = grey;
+    if (frame % 2) { ctx.beginPath(); ctx.moveTo(14, -1); ctx.lineTo(30, -1); ctx.lineTo(24, -10); ctx.lineTo(32, -17); ctx.lineTo(18, -10); ctx.fill(); ctx.fillStyle = '#1d1d22'; tri(ctx, 28, -14, 32, -17, 30, -12); }
+    else { ctx.beginPath(); ctx.moveTo(14, 1); ctx.lineTo(30, 1); ctx.lineTo(26, 8); ctx.lineTo(30, 15); ctx.lineTo(18, 7); ctx.fill(); ctx.fillStyle = '#1d1d22'; tri(ctx, 27, 12, 30, 15, 29, 10); }
+    ctx.fillStyle = white; ellipse(ctx, 21, 0, 10, 4.5); ellipse(ctx, 9, -1.5, 4, 3.6);
+    ctx.fillStyle = mix('#f2c230', '#a09080', night); tri(ctx, 5.5, -2, 0, -1, 5.5, 0);
+    ctx.fillStyle = '#111'; ctx.fillRect(7.5, -3, 1.3, 1.3);
+    ctx.restore();
+  }
+
+  // Varanasi: stacked clay matkas in each unit, a diya flickering at their foot and a
+  // marigold garland on the lower pot.
+  function pot(ctx, cx, base, r, h, col, band) {
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.ellipse(cx, base - h * 0.42, r, h * 0.42, 0, 0, 7); ctx.fill();
+    ctx.fillRect(cx - r * 0.42, base - h, r * 0.84, h * 0.2);
+    ctx.fillRect(cx - r * 0.52, base - h, r * 1.04, 1.4);
+    ctx.fillStyle = band; ctx.fillRect(cx - r * 0.95, base - h * 0.45, r * 1.9, 1.2);
+  }
+  function drawMatkas(ctx, sx, g, o, night, tick) {
+    const uw = o.large ? 24 : 16;
+    const tc = mix('#b5562b', '#5e3e4e', night), tc2 = mix('#c46a3a', '#6a4656', night), band = mix('#f4ecd8', '#9a94a8', night);
+    for (let i = 0; i < o.n; i++) {
+      const h = o.h - (hash(o.v + i) < 0.4 && o.n > 1 ? 4 : 0);
+      const x = Math.round(sx + i * (uw + 2)), cx = x + uw / 2, R = uw / 2;
+      const h1 = h * 0.56, h2 = h - h1 + 2;
+      pot(ctx, cx, g, R * 0.98, h1, tc, band);
+      pot(ctx, cx, g - h1 + 2, R * 0.72, h2, tc2, band);
+      for (let k = 0; k < 7; k++) { const t = k / 6, ang = Math.PI * (0.15 + t * 0.7); ctx.fillStyle = k % 2 ? '#ff9f1c' : '#ffd23f'; ctx.beginPath(); ctx.arc(cx - Math.cos(ang) * R * 0.95, g - h1 * 0.62 + Math.sin(ang) * 3.5, 1.3, 0, 7); ctx.fill(); }
+      const dx = x + uw + 2;
+      ctx.fillStyle = tc2; ctx.beginPath(); ctx.ellipse(dx, g - 1.4, 2.8, 1.6, 0, 0, Math.PI); ctx.fill(); ctx.fillRect(dx - 2.8, g - 1.6, 5.6, 0.6);
+      const fl = 3.2 + Math.sin(tick / 3 + i) * 0.6;
+      ctx.fillStyle = `rgba(255,170,40,${0.25 + night * 0.35})`; ctx.beginPath(); ctx.arc(dx, g - 4, 4 + night * 3, 0, 7); ctx.fill();
+      ctx.fillStyle = '#ffd27a'; tri(ctx, dx - 1, g - 1.8, dx + 1, g - 1.8, dx, g - 1.8 - fl);
+    }
+  }
+  // Varanasi: a grey pigeon, iridescent neck, dark bars on the wings.
+  function drawPigeon(ctx, sx, g, o, frame, night) {
+    const grey = mix('#8d939c', '#62667e', night), neck = mix('#5d7d6e', '#4a5a6a', night), bar = mix('#3c4048', '#2e3040', night);
+    const top = g - o.y - o.h, cy = top + o.h / 2;
+    ctx.save();
+    ctx.translate(Math.round(sx), Math.round(cy));
+    ctx.fillStyle = grey; tri(ctx, 27, -2, 37, -4, 37, 3);
+    ctx.fillStyle = bar; ctx.fillRect(35, -3.5, 2, 6);
+    ctx.fillStyle = shade(grey, 0.08);
+    if (frame % 2) { tri(ctx, 13, -1, 28, -1, 23, -15); ctx.fillStyle = bar; tri(ctx, 18, -5, 22, -5, 21, -9); }
+    else { tri(ctx, 13, 1, 28, 1, 22, 14); ctx.fillStyle = bar; tri(ctx, 18, 5, 22, 5, 20, 9); }
+    ctx.fillStyle = grey; ellipse(ctx, 20, 0, 10, 5.5);
+    ctx.fillStyle = neck; ellipse(ctx, 11, -1, 4.5, 4.2);
+    ctx.fillStyle = grey; ellipse(ctx, 7, -3, 3.3, 3);
+    ctx.fillStyle = '#333'; tri(ctx, 4, -3.4, 1, -2.6, 4, -2);
+    ctx.fillStyle = '#e8572a'; ctx.fillRect(6, -4.4, 1.4, 1.4);
+    ctx.restore();
+  }
+
+  function keralaBackdrop(ctx, W, top, D, night) {
+    // A strip of backwater with palm groves on the far shore and the odd houseboat.
+    const water = mix('#3e8a90', '#0f2a33', night), bank = mix('#5f9a45', '#1e3030', night), palm = mix('#3f7a3a', '#16282a', night);
+    ctx.fillStyle = water; ctx.fillRect(0, top - 10, W, 10);
+    ctx.fillStyle = `rgba(255,255,255,${0.18 * (1 - night)})`;
+    for (let k = 0; k < 12; k++) ctx.fillRect(((k * 53 - D * 0.45) % W + W) % W, top - 6 + (k % 3) * 2, 8, 0.8);
+    const off = D * 0.25, seg = 34;
+    ctx.fillStyle = bank; ctx.fillRect(0, top - 16, W, 6);
+    for (let k = Math.floor(off / seg); k * seg - off < W + 60; k++) {
+      const x = k * seg - off, r = hash(k * 5 + 3);
+      if (r < 0.2) continue;
+      const h = 22 + r * 22, lean = (hash(k) - 0.5) * 8;
+      ctx.strokeStyle = palm; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(x, top - 15); ctx.quadraticCurveTo(x, top - 15 - h / 2, x + lean, top - 15 - h); ctx.stroke();
+      ctx.lineWidth = 1.4;
+      for (let f = 0; f < 6; f++) { const a = f / 6 * Math.PI * 2; ctx.beginPath(); ctx.moveTo(x + lean, top - 15 - h); ctx.quadraticCurveTo(x + lean + Math.cos(a) * 7, top - 18 - h, x + lean + Math.cos(a) * 11, top - 13 - h + Math.abs(Math.sin(a)) * 5); ctx.stroke(); }
+      if (k % 9 === 4) {
+        const hx = x + 10, hy = top - 6;
+        ctx.fillStyle = mix('#5a3a22', '#18181e', night); ctx.beginPath(); ctx.ellipse(hx + 12, hy, 14, 2.5, 0, 0, Math.PI); ctx.fill();
+        ctx.fillStyle = mix('#c8a46a', '#2a2a30', night); ctx.beginPath(); ctx.ellipse(hx + 12, hy, 10, 5, 0, Math.PI, 0); ctx.fill();
+      }
+    }
+  }
+  function ladakhBackdrop(ctx, W, top, D, night) {
+    const rock = mix('#9f8e80', '#2a2c48', night), rock2 = mix('#b9a796', '#363a5a', night), snow = mix('#ffffff', '#9aa6cc', night);
+    for (const [k0, sp, seg, hmax, col] of [[0, 0.12, 150, 90, rock2], [7, 0.22, 110, 60, rock]]) {
+      const off = D * sp;
+      for (let k = Math.floor(off / seg) - 1; k * seg - off < W + seg; k++) {
+        const x = k * seg - off, h = hmax * (0.55 + hash(k * 3 + k0) * 0.45), w = seg * (0.75 + hash(k + k0) * 0.5);
+        ctx.fillStyle = col; tri(ctx, x - w / 2, top, x + w / 2, top, x, top - h);
+        if (col === rock2) { ctx.fillStyle = snow; tri(ctx, x - w * 0.14, top - h * 0.72, x + w * 0.14, top - h * 0.72, x, top - h); }
+      }
+    }
+    // Chortens along the near edge.
+    const off = D * 0.32, seg = 90;
+    for (let k = Math.floor(off / seg); k * seg - off < W + 40; k++) {
+      if (hash(k * 11) < 0.55) continue;
+      const x = k * seg - off;
+      ctx.fillStyle = mix('#f4f1ea', '#7a7c9a', night);
+      ctx.fillRect(x - 6, top - 4, 12, 4); ctx.fillRect(x - 4.5, top - 7, 9, 3);
+      ctx.beginPath(); ctx.arc(x, top - 9, 4, Math.PI, 0); ctx.fill();
+      tri(ctx, x - 1.5, top - 12.5, x + 1.5, top - 12.5, x, top - 20);
+      ctx.fillStyle = mix('#d4a72c', '#8a8070', night); ctx.fillRect(x - 0.7, top - 21.5, 1.4, 1.6);
+    }
+  }
+  function mumbaiBackdrop(ctx, W, top, D, night) {
+    // Towers across the bay; at night their windows and the Queen's Necklace light up.
+    const sea = mix('#3d7ea6', '#0b1a30', night), col = mix('#d8c9b6', '#252436', night);
+    const off = D * 0.2, seg = 30;
+    for (let k = Math.floor(off / seg); k * seg - off < W + 60; k++) {
+      const x = k * seg - off, r = hash(k * 13 + 1);
+      ctx.fillStyle = col;
+      if (k % 29 === 7) { // Gateway of India
+        ctx.fillRect(x, top - 34, 9, 24); ctx.fillRect(x + 21, top - 34, 9, 24); ctx.fillRect(x - 2, top - 42, 34, 9);
+        for (const dx of [0, 10, 20, 28]) { ctx.beginPath(); ctx.arc(x + dx + 1, top - 42, 2.5, Math.PI, 0); ctx.fill(); }
+        ctx.beginPath(); ctx.arc(x + 15, top - 42, 6, Math.PI, 0); ctx.fill();
+        continue;
+      }
+      if (r < 0.2) continue;
+      const w = 16 + r * 12, h = 26 + hash(k) * 70;
+      ctx.fillRect(x, top - 10 - h, w, h);
+      if (night > 0.4) {
+        ctx.fillStyle = `rgba(255,210,120,${0.75 * night})`;
+        for (let wy = top - 6 - h; wy < top - 14; wy += 6) for (let wx = x + 2; wx < x + w - 3; wx += 5) if (hash(wx * 7 + wy * 3) > 0.55) ctx.fillRect(wx, wy, 2, 2.6);
+      }
+    }
+    ctx.fillStyle = sea; ctx.fillRect(0, top - 10, W, 10);
+    ctx.fillStyle = `rgba(255,255,255,${0.2 * (1 - night)})`;
+    for (let k = 0; k < 14; k++) ctx.fillRect(((k * 47 - D * 0.5) % W + W) % W, top - 7 + (k % 3) * 2, 9, 0.8);
+    ctx.fillStyle = `rgba(255,214,120,${0.35 + night * 0.65})`;
+    for (let x = ((-D * 0.2) % 8 + 8) % 8; x < W; x += 8) { ctx.beginPath(); ctx.arc(x, top - 10.5, 0.6 + night * 0.7, 0, 7); ctx.fill(); }
+  }
+  function varanasiBackdrop(ctx, W, top, D, night) {
+    // The ghats: steps up from the river, old houses and temple spires along the top.
+    const river = mix('#86a39b', '#14203a', night), step = mix('#c9a07a', '#3a3046', night), step2 = mix('#b48c66', '#32293e', night);
+    const off = D * 0.22, seg = 28;
+    const base = top - 10;
+    for (let s = 0; s < 4; s++) { ctx.fillStyle = s % 2 ? step : step2; ctx.fillRect(0, base - 4 - s * 3, W, 3); }
+    for (let k = Math.floor(off / seg); k * seg - off < W + 60; k++) {
+      const x = k * seg - off, r = hash(k * 17 + 2), y0 = base - 15;
+      if (r > 0.72) {
+        const w = 14, h = 34 + hash(k) * 22;
+        ctx.fillStyle = mix(hash(k * 3) > 0.5 ? '#d9772b' : '#efe6d6', '#3a3046', night);
+        ctx.fillRect(x, y0 - 8, w + 6, 8);
+        ctx.beginPath(); ctx.moveTo(x + 1, y0 - 8); ctx.quadraticCurveTo(x - 1, y0 - h * 0.6, x + w / 2 + 3, y0 - h); ctx.quadraticCurveTo(x + w + 7, y0 - h * 0.6, x + w + 5, y0 - 8); ctx.fill();
+        ctx.fillStyle = mix('#d4a72c', '#6a6070', night); ctx.fillRect(x + w / 2 + 2, y0 - h - 3, 2, 3);
+      } else if (r > 0.12) {
+        const w = 18 + hash(k) * 10, h = 14 + hash(k * 5) * 22;
+        ctx.fillStyle = mix(['#d9a066', '#e0b8a0', '#e8c98a', '#c98f6d'][k & 3], '#2e2a3c', night);
+        ctx.fillRect(x, y0 - h, w, h);
+        ctx.fillStyle = night > 0.4 ? `rgba(255,190,90,${0.8 * night})` : 'rgba(60,40,30,0.35)';
+        for (let wx = x + 3; wx < x + w - 3; wx += 6) ctx.fillRect(wx, y0 - h + 4, 2.4, 3.4);
+      }
+      if (hash(k * 29) > 0.6) { // straw umbrella on the steps
+        ctx.fillStyle = mix('#d8b46a', '#4a4050', night);
+        const ux = x + 12, uy = base - 10;
+        ctx.fillRect(ux - 0.4, uy, 0.8, 6); ctx.beginPath(); ctx.moveTo(ux - 7, uy + 1); ctx.lineTo(ux, uy - 3); ctx.lineTo(ux + 7, uy + 1); ctx.fill();
+      }
+    }
+    ctx.fillStyle = river; ctx.fillRect(0, base, W, 10);
+    if (night > 0.2) for (let k = 0; k < 10; k++) { const x = ((k * 61 - D * 0.4) % W + W) % W; ctx.fillStyle = `rgba(255,190,80,${night})`; ctx.beginPath(); ctx.arc(x, base + 4 + (k % 3) * 2, 1.2, 0, 7); ctx.fill(); }
+  }
+
   const THEMES = {
     desert: {
       sky: ['#cfe8f3', '#fbf6e9', '#0f1530', '#2a2f4f'], ground: ['#e9dcc0', '#353a5c'], line: ['#6b5d4a', '#a9adc9'],
@@ -406,6 +679,30 @@
       backdrop: delhiBackdrop,
       ground1: (ctx, sx, g, o, night, tick) => drawBarricade(ctx, sx, g, o, night, tick),
       flyer: (ctx, sx, g, o, frame, night, tick, breath, lane) => drawJet(ctx, sx, g, o, frame, night, tick, lane),
+    },
+    kerala: {
+      sky: ['#a3cfdc', '#e4f0e6', '#0f1d2e', '#22384a'], ground: ['#b98d5b', '#4a3a3a'], line: ['#6e5236', '#a99ab0'],
+      backdrop: keralaBackdrop,
+      ground1: (ctx, sx, g, o, night) => drawStump(ctx, sx, g, o, night),
+      flyer: (ctx, sx, g, o, frame, night) => drawKingfisher(ctx, sx, g, o, frame, night),
+    },
+    ladakh: {
+      sky: ['#3f7fd6', '#c4dcf4', '#070d26', '#1d2a55'], ground: ['#cbb999', '#4a4f6a'], line: ['#7d6f5a', '#a9adc9'],
+      backdrop: ladakhBackdrop,
+      ground1: (ctx, sx, g, o, night, tick) => drawCairn(ctx, sx, g, o, night, tick),
+      flyer: (ctx, sx, g, o, frame, night) => drawEagle(ctx, sx, g, o, frame, night),
+    },
+    mumbai: {
+      sky: ['#f6b27e', '#ffe1bf', '#0d1430', '#3a2a4a'], ground: ['#cfc4b2', '#35343e'], line: ['#6e675e', '#a9a3b5'],
+      backdrop: mumbaiBackdrop,
+      ground1: (ctx, sx, g, o, night) => drawDabba(ctx, sx, g, o, night),
+      flyer: (ctx, sx, g, o, frame, night) => drawGull(ctx, sx, g, o, frame, night),
+    },
+    varanasi: {
+      sky: ['#f2a65e', '#ffdfb0', '#120f2b', '#3d2440'], ground: ['#d4ad85', '#3e3446'], line: ['#8a6440', '#a99ab0'],
+      backdrop: varanasiBackdrop,
+      ground1: (ctx, sx, g, o, night, tick) => drawMatkas(ctx, sx, g, o, night, tick),
+      flyer: (ctx, sx, g, o, frame, night) => drawPigeon(ctx, sx, g, o, frame, night),
     },
   };
 

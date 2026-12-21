@@ -73,6 +73,20 @@
         this.noise(400, 2600, 0.35, 0.1, 0.6);
         this.later(0.3, () => this.noise(2600, 250, 0.9, 0.11, 0.5));
         this.beep(140, 70, 1.1, 'sawtooth', 0.025);
+      } else if (theme === 'kerala') { // a kingfisher's rattling trill
+        for (let i = 0; i < 7; i++) this.later(i * 0.06, () => this.beep(2400 - i * 90, 2100 - i * 90, 0.045, 'square', 0.02));
+      } else if (theme === 'ladakh') { // an eagle's thin scream on the wind
+        this.noise(300, 900, 1.1, 0.05, 0.7);
+        this.beep(1900, 1500, 0.5, 'sine', 0.035);
+        this.later(0.55, () => this.beep(1800, 1350, 0.35, 'sine', 0.03));
+      } else if (theme === 'mumbai') { // gulls crying over the waves
+        this.noise(200, 600, 0.9, 0.05, 0.6);
+        for (let i = 0; i < 3; i++) this.later(i * 0.2 + Math.random() * 0.05, () => this.beep(1250, 760, 0.16, 'triangle', 0.035));
+      } else if (theme === 'varanasi') { // pigeons coo, then a clatter of wings and a temple bell
+        this.beep(330, 290, 0.25, 'sine', 0.04);
+        this.later(0.27, () => this.beep(300, 260, 0.3, 'sine', 0.04));
+        this.later(0.6, () => { for (let i = 0; i < 5; i++) this.noise(900, 1600, 0.07, 0.05, 2); });
+        this.later(0.9, () => { this.beep(1320, 1310, 1.2, 'sine', 0.025); this.beep(2010, 2000, 0.9, 'sine', 0.012); });
       } else { // the dragon's growl
         this.beep(110, 70, 0.45, 'sawtooth', 0.05);
         this.noise(300, 120, 0.45, 0.06, 1);

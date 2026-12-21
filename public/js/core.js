@@ -50,7 +50,11 @@
     { id: 'thar', name: 'Thar', icon: '🐪', ground: 'sleepy camel', flyer: 'peacock' },
     { id: 'kutch', name: 'Rann of Kutch', icon: '🦩', ground: 'salt heaps', flyer: 'flamingos' },
     { id: 'delhi', name: 'Delhi', icon: '✈️', ground: 'barricades', flyer: 'fighter jets' },
-    { id: 'india', name: 'India mix', icon: '🇮🇳', mix: ['thar', 'kutch', 'delhi'] },
+    { id: 'kerala', name: 'Kerala', icon: '🌴', ground: 'palm stumps', flyer: 'kingfisher' },
+    { id: 'ladakh', name: 'Ladakh', icon: '🏔️', ground: 'mani cairns', flyer: 'golden eagle' },
+    { id: 'mumbai', name: 'Mumbai', icon: '🌊', ground: 'dabba crates', flyer: 'seagulls' },
+    { id: 'varanasi', name: 'Varanasi', icon: '🪔', ground: 'matkas and diyas', flyer: 'pigeons' },
+    { id: 'india', name: 'India mix', icon: '🇮🇳', mix: ['thar', 'kutch', 'delhi', 'kerala', 'ladakh', 'mumbai', 'varanasi'] },
   ];
   const THEME_BY_ID = Object.fromEntries(THEMES.map((t) => [t.id, t]));
   const isTheme = (id) => Object.prototype.hasOwnProperty.call(THEME_BY_ID, id);
